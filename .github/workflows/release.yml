@@ -86,7 +86,7 @@ jobs:
           # job-level `if:` from trustworthy workflow_run event context; the
           # check-runs API does not expose check_suite branch/event fields).
           # For manual/tag/release builds any green CI gate on the exact SHA suffices.
-          runs="$(gh -R "$REPO" api --paginate "repos/$REPO/commits/$sha/check-runs")"
+          runs="$(gh api --paginate "repos/$REPO/commits/$sha/check-runs")"
           gate="$(printf '%s\n' "$runs" | jq -s --arg sha "$sha" \
             '[.[] | .check_runs[]? | select(.name == "CI gate (push)" and .conclusion == "success" and .head_sha == $sha)] | length > 0')"
           [ "$gate" = "true" ] || { echo "::error::CI gate (push) is not green on $sha"; exit 1; }
@@ -158,7 +158,7 @@ jobs:
           SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           set -euo pipefail
-          tip="$(gh -R "$REPO" api "repos/$REPO/commits/main" --jq .sha)"
+          tip="$(gh api "repos/$REPO/commits/main" --jq .sha)"
           if [ "$tip" != "$SHA" ]; then
             echo "::error::main advanced to $tip; aborting deploy of $SHA (wait for its own CI -> image -> deploy chain)"
             exit 1
