@@ -191,7 +191,7 @@ func (a *App) ListProjects(p Principal, workspaceID, query string, limit, offset
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Project
+	out := []Project{}
 	for rows.Next() {
 		pr, err := scanProject(rows)
 		if err != nil {

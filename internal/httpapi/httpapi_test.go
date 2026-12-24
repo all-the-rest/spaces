@@ -326,6 +326,17 @@ func TestOpenAPICoversAllRegisteredRoutes(t *testing.T) {
 	}
 }
 
+func TestEmptyProjectsListReturnsJSONArray(t *testing.T) {
+	ts, _, token := setupTestServer(t)
+	resp, b := doReq(t, "GET", ts.URL+"/api/v1/projects", "spaces.all-the.rest", token, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("list projects: %d %s", resp.StatusCode, b)
+	}
+	if strings.TrimSpace(string(b)) != "[]" {
+		t.Fatalf("empty project list must be a JSON array, got %s", b)
+	}
+}
+
 func readResp(resp *http.Response, err error) (*http.Response, []byte, error) {
 	if err != nil {
 		return nil, nil, err
