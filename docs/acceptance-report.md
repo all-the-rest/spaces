@@ -6,9 +6,12 @@ The rollout to the production host and the production-host MCP/browser
 verification are **blocked on operator-host prerequisites** (Caddy TLS, `.env`,
 `webnet`, deploy-agent allowlist) documented in section 5.
 
-- Final commit: `735f3933814b4ed2414a18b924318474abf0fb63` (`main`)
+- Release commit: `735f3933814b4ed2414a18b924318474abf0fb63` (tagged `v0.1.0`)
+- Final `main` commit: `3fbb7c23b2a9541cc231bae7a9e9b01f7b689171` (docs + CI
+  `workflow_dispatch` only; `CI` 51575224060 and `Release` 51575502886 green on
+  this exact commit, identical application code)
 - Release: https://github.com/all-the-rest/spaces/releases/tag/v0.1.0
-- Image: `ghcr.io/all-the-rest/spaces:v0.1.0` / `:latest` / `:735f3933814b4ed2414a18b924318474abf0fb63` (public, anonymous pull verified: HTTP 200)
+- Image: `ghcr.io/all-the-rest/spaces:v0.1.0` / `:latest` / `:735f3933814b4ed2414a18b924318474abf0fb63` plus `:3fbb7c23b2a9541cc231bae7a9e9b01f7b689171` (public, anonymous pull verified: HTTP 200)
 - Report date: 2026-12-24
 
 ## 1. Mandatory acceptance criteria — verification matrix
@@ -101,7 +104,7 @@ final commit:
 
 - `CI` 51574785345: **success**
 - `Release` 51574786621: **success** (public GHCR image)
-- `Deploy` 51574652554: **failure**, deploy-agent answered
+- `Deploy` 51574652554 and 51575634199: **failure**, deploy-agent answered
   `500 {"error":"docker_failed"}` within ~2 s (configuration stage, before any
   image pull or healthcheck could complete).
 
