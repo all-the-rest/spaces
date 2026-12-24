@@ -164,6 +164,61 @@ snippet adds `X-Frame-Options: DENY`, remove or omit it for publish sites
 (e.g. `header -X-Frame-Options` in those site blocks) so it does not override the
 allowlist; admin and share sites keep `DENY`.
 
+### Patching non-secret env variables
+
+`scripts/patch-env.sh` patches allowlisted, non-secret variables of the
+production stack on the host:
+
+```sh
+Usage: patch-env.sh KEY VALUE [--stack-dir DIR] [--no-restart]
+# Default DIR: /opt/stacks/all-the-rest_spaces
+```
+
+Allowlist: **only** `SPACES_WORKSPACES` and `SPACES_ADMIN_HOSTS`; every other
+key (in particular all `SPACES_OIDC_*` secrets) is rejected. The script verifies
+that the caller owns `.env` (uid/gid match, normally root:root), that `.env` is a
+regular file with mode 0600, and that `.deploy-repository` contains
+`all-the-rest/spaces`. `SPACES_WORKSPACES` must be a strict, non-empty JSON array
+of workspace objects with the five required string fields (`id`, `name`,
+`base_domain`, `publish_host`, `share_host`), only the optional fields
+`classification_policy`, `security_profile`, `frame_ancestors`, unique ids and
+exact HTTPS origins in `frame_ancestors`; `SPACES_ADMIN_HOSTS` must be
+comma-separated hosts without whitespace. Validation fails closed before any
+file is changed.
+
+Before replacing `.env`, the script copies it to
+`.env.patch-backup.<UTC stamp>` (mode 0600) in the same directory, writes the new
+content to a 0600 temp file in that directory preserving every other line
+byte-for-byte, applies `mv -f`, and re-checks mode 0600. It prints only variable
+names, the backup path, status and a rollback hint
+(`cp <backup> .env && docker compose ... up -d --wait`) — **never** a value or
+secret. By default it restarts the stack
+(`docker compose -p all-the-rest_spaces -f "$STACK_DIR/compose.yaml" up -d --wait`)
+and checks `/readyz` with `Host: ${SPACES_HEALTHCHECK_HOST:-spaces.all-the.rest}`;
+`--no-restart` skips that step.
+
+**Why host-side patching:** `/v1/deploy` accepts GitHub Actions OIDC
+(`audience=deploy-vps`), but `/v1/env/<stack>` on `https://deploy.reisinger.pictures`
+is behind Authentik Outpost. A probe with an Actions OIDC Bearer token returned
+HTTP 302 to Authentik authorize for both `PATCH` and `PUT`, so GitHub Actions
+cannot patch env directly without host-side Outpost changes. Use
+`scripts/patch-env.sh` on the host, or an Authentik-authenticated
+`PUT /v1/env/all-the-rest_spaces`.
+
+To enable iframe embedding once an operator has explicit user approval, add the
+approved exact origin(s) to `frame_ancestors` of the chosen workspace while
+keeping all other lines/fields intact (placeholder
+`https://parent.example` — replace with the approved origin):
+
+```sh
+sudo bash scripts/patch-env.sh SPACES_WORKSPACES \
+  '[{"id":"photography","name":"Workspace Photography","base_domain":"reisinger.pictures","publish_host":"publish.reisinger.pictures","share_host":"share.reisinger.pictures","classification_policy":"confirm","security_profile":"confidential","frame_ancestors":[]},{"id":"all-the-rest","name":"Workspace All the Rest","base_domain":"all-the.rest","publish_host":"publish.all-the.rest","share_host":"share.all-the.rest","classification_policy":"permissive","security_profile":"interactive","frame_ancestors":["https://parent.example"]}]'
+```
+
+**No origins are enabled by default, and none are enabled by current decision
+(2026-12-24).** This example documents the supported mechanism only; see
+`docs/iframe-handover.md` for the operator handover prompt.
+
 ## Authentik OIDC setup
 
 1. In Authentik: **Applications → Applications → Create** (`spaces`).
