@@ -68,9 +68,8 @@ jobs:
 
   frontend:
     name: Frontend check/test/build
-    # The Svelte 5 admin UI is added in a later milestone; this job runs as soon
-    # as frontend/pnpm-lock.yaml exists. Never weaken it with continue-on-error.
-    if: hashFiles('frontend/pnpm-lock.yaml') != ''
+    # The embedded Svelte 5 admin UI is part of the product; never weaken this
+    # job with continue-on-error. (`hashFiles` is not allowed in job-level `if`.)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -94,9 +93,8 @@ jobs:
 
   e2e:
     name: Playwright E2E
-    # Runs once frontend/playwright.config.* exists; @smoke / @regression tags
-    # are declared in the Playwright suites (AGENTS.md DoD).
-    if: hashFiles('frontend/playwright.config.*') != ''
+    # @smoke / @regression tags are declared in the Playwright suites
+    # (AGENTS.md DoD).
     needs: [go]
     runs-on: ubuntu-latest
     timeout-minutes: 20
