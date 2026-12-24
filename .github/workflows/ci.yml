@@ -22,6 +22,10 @@ on:
       - 'docs/**'
       - 'README.md'
       - 'CHANGELOG.md'
+  # Allows explicit full verification of docs-only commits (path filters above
+  # intentionally skip them on push). Automatic Release/deploy only reacts to
+  # `push` to main, so manual CI runs never trigger a rollout.
+  workflow_dispatch:
 
 # Least privilege: read-only. No job uses a job-level `container:` image, so no
 # anonymous GHCR pull can fail (hidden skill `ghcr-visibility`).
