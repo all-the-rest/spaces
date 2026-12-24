@@ -11,8 +11,9 @@ They must not be able to reach management APIs, MCP or other projects' content.
 - Different workspace domains and per-project namespacing provide origin-level separation;
   responses carry strict CSP profiles (`static` disallows scripts, `interactive` uses
   sandbox-style restrictions, `confidential` forbids external fetches and sets `noindex`).
-- `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
-  `Cache-Control: private, no-store` for protected content.
+- `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` (except on allowlisted publish
+  responses, see below), `Referrer-Policy: no-referrer`, `Cache-Control: private, no-store`
+  for protected content.
 - Published pages may optionally be embedded in an iframe on an explicit per-workspace
   `frame_ancestors` allowlist of exact HTTPS origins (`https://host[:port]`; `http://`
   additionally in `SPACES_DEV`); empty means framing denied. Only the publish origin

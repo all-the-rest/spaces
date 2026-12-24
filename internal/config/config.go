@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -136,8 +137,25 @@ func validateFrameAncestors(dev bool, entries []string) ([]string, error) {
 			return nil, invalid("scheme must be https")
 		}
 		host := strings.ToLower(u.Host)
-		if u.Hostname() == "" || strings.ContainsAny(host, "* \t\r\n") {
+		hostname := u.Hostname()
+		if hostname == "" {
 			return nil, invalid("invalid host")
+		}
+		if strings.Contains(hostname, ":") {
+			// Bracketed IPv6 literal only.
+			if !strings.HasPrefix(u.Host, "[") || net.ParseIP(hostname) == nil {
+				return nil, invalid("invalid host")
+			}
+		} else {
+			// Reject CSP metacharacters and any non-DNS characters in the authority.
+			for _, r := range hostname {
+				if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-') {
+					return nil, invalid("invalid host")
+				}
+			}
+		}
+		if strings.HasSuffix(host, ":") {
+			return nil, invalid("invalid port")
 		}
 		if port := u.Port(); port != "" {
 			for _, r := range port {

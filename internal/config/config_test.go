@@ -20,12 +20,12 @@ func TestFrameAncestorsValidation(t *testing.T) {
 	t.Run("valid https origins and normalization", func(t *testing.T) {
 		t.Setenv("SPACES_DEV", "")
 		t.Setenv("SPACES_WORKSPACES", workspacesWithAncestors(t,
-			"HTTPS://Parent.Example", "https://OTHER.Example:8443"))
+			"HTTPS://Parent.Example", "https://OTHER.Example:8443", "https://[::1]:9443"))
 		cfg, err := Load()
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"https://parent.example", "https://other.example:8443"}
+		want := []string{"https://parent.example", "https://other.example:8443", "https://[::1]:9443"}
 		got := cfg.Workspaces[0].FrameAncestors
 		if len(got) != len(want) {
 			t.Fatalf("frame_ancestors = %v, want %v", got, want)
@@ -62,6 +62,11 @@ func TestFrameAncestorsValidation(t *testing.T) {
 			{"query", "", []string{"https://parent.example/?x=1"}},
 			{"fragment", "", []string{"https://parent.example/#x"}},
 			{"userinfo", "", []string{"https://user@parent.example"}},
+			{"csp directive separator", "", []string{"https://parent.example;sandbox"}},
+			{"quote", "", []string{"https://parent.example\""}},
+			{"comma", "", []string{"https://a.example,b.example"}},
+			{"empty port", "", []string{"https://parent.example:"}},
+			{"unbracketed ipv6", "", []string{"https://::1"}},
 			{"no scheme", "", []string{"parent.example"}},
 			{"http in production", "", []string{"http://parent.example"}},
 			{"http with dev false", "false", []string{"http://parent.example"}},
