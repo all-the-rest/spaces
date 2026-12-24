@@ -31,7 +31,7 @@ while [ "$#" -gt 0 ]; do
     --stack-dir) [ "$#" -ge 2 ] || die "--stack-dir requires a directory"; STACK_DIR="$2"; shift 2 ;;
     --no-restart) NO_RESTART="true"; shift ;;
     -h|--help) usage; exit 0 ;;
-    -*) die "unknown option: $1" ;;
+    -*) die "unknown option (see --help)" ;;
     *)
       if [ "$HAVE_KEY" = "false" ]; then
         KEY="$1"; HAVE_KEY="true"
@@ -48,7 +48,7 @@ done
 
 case "$KEY" in
   SPACES_WORKSPACES|SPACES_ADMIN_HOSTS) ;;
-  *) die "key '$KEY' is not in the allowlist (SPACES_WORKSPACES, SPACES_ADMIN_HOSTS)" ;;
+  *) die "key is not in the allowlist (SPACES_WORKSPACES, SPACES_ADMIN_HOSTS)" ;;
 esac
 
 for cmd in python3 stat cp mv mktemp chmod date; do
@@ -73,17 +73,18 @@ mode="$(stat -c '%a' -- "$ENV_FILE")"
 # environment, never on a printed line; diagnostics never echo the value.
 py_patch() {
   PATCH_VALUE="$VALUE" python3 - "$ENV_FILE" "$KEY" "$1" "${2:-}" <<'PY'
+import ipaddress
 import json
 import os
 import re
+import stat
 import sys
-from pathlib import Path
 
 env_file, key, mode, target = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 value = os.environ["PATCH_VALUE"]
 
 DNS_ORIGIN = re.compile(r"https://([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(:[0-9]+)?")
-IPV6_ORIGIN = re.compile(r"https://\[[0-9A-Fa-f:]+\](:[0-9]+)?")
+IPV6_ORIGIN = re.compile(r"https://\[([0-9A-Fa-f:]+)\](:[0-9]+)?")
 ADMIN_HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]+)?")
 REQUIRED = ("id", "name", "base_domain", "publish_host", "share_host")
 OPTIONAL = ("classification_policy", "security_profile", "frame_ancestors")
@@ -142,8 +143,13 @@ if key == "SPACES_WORKSPACES":
             if not isinstance(ancestors, list):
                 fail("frame_ancestors must be an array")
             for origin in ancestors:
+                ipv6 = IPV6_ORIGIN.fullmatch(origin) if isinstance(origin, str) else None
+                try:
+                    valid_ipv6 = bool(ipv6 and ipaddress.IPv6Address(ipv6.group(1)))
+                except ValueError:
+                    valid_ipv6 = False
                 if not isinstance(origin, str) or not (
-                    DNS_ORIGIN.fullmatch(origin) or IPV6_ORIGIN.fullmatch(origin)
+                    DNS_ORIGIN.fullmatch(origin) or valid_ipv6
                 ):
                     fail("frame_ancestors entry must be an exact HTTPS origin")
 elif key == "SPACES_ADMIN_HOSTS":
@@ -158,7 +164,17 @@ if mode == "validate":
 if mode != "apply" or not target:
     fail("internal error: invalid mode")
 
-content = Path(env_file).read_bytes()
+# Re-open with O_NOFOLLOW and verify ownership/mode to close the TOCTOU window
+# between the Bash preconditions and the read/write below.
+fd = os.open(env_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+try:
+    st = os.fstat(fd)
+    if stat.S_IMODE(st.st_mode) != 0o600 or st.st_uid != os.geteuid() or st.st_gid != os.getegid():
+        fail(".env ownership or mode changed before patch")
+    content = os.read(fd, 1 << 30)
+finally:
+    os.close(fd)
+
 prefix = key.encode("ascii") + b"="
 lines = content.splitlines(keepends=True)
 matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
@@ -183,8 +199,11 @@ else:
     else:
         out = content + new_line + b"\n"
 
-Path(target).write_bytes(out)
-os.chmod(target, 0o600)
+out_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+try:
+    os.write(out_fd, out)
+finally:
+    os.close(out_fd)
 PY
 }
 
@@ -199,6 +218,9 @@ chmod 0600 "$BACKUP"
 TMP="$(mktemp "$STACK_DIR/.env.patch.XXXXXX")"
 cleanup() { rm -f -- "$TMP"; }
 trap cleanup EXIT
+# mktemp reserves the unique name; remove the placeholder so Python creates it
+# exclusively with O_EXCL|O_NOFOLLOW and mode 0600.
+rm -f -- "$TMP"
 py_patch apply "$TMP"
 chmod 0600 "$TMP"
 mv -f -- "$TMP" "$ENV_FILE"
@@ -206,8 +228,11 @@ trap - EXIT
 
 [ "$(stat -c '%a' -- "$ENV_FILE")" = "600" ] || die ".env is not mode 0600 after patch; rollback from $BACKUP"
 
+printf -v q_backup '%q' "$BACKUP"
+printf -v q_env '%q' "$ENV_FILE"
+printf -v q_compose '%q' "$STACK_DIR/compose.yaml"
 echo "patched $KEY; backup: $BACKUP"
-echo "rollback: cp -- '$BACKUP' '$ENV_FILE' && docker compose -p all-the-rest_spaces -f '$STACK_DIR/compose.yaml' up -d --wait"
+echo "rollback: cp -- $q_backup $q_env && docker compose -p all-the-rest_spaces -f $q_compose up -d --wait"
 
 if [ "$NO_RESTART" != "true" ]; then
   docker compose -p all-the-rest_spaces -f "$STACK_DIR/compose.yaml" up -d --wait

@@ -65,12 +65,15 @@ Management: spaces.all-the.rest
    - Health:
        curl -fsS -H 'Host: spaces.all-the.rest' http://127.0.0.1:8080/readyz
      (muss "ready" enthalten; äquivalent curl -fsS https://spaces.all-the.rest/readyz)
-   - Publish-Header auf beiden publish-Hosts (z. B. eine echte veröffentlichte
-     Seite oder /robots.txt):
-       curl -sSI https://publish.all-the.rest/<published-path>
-       curl -sSI https://publish.reisinger.pictures/<published-path>
-     Erwartung: Content-Security-Policy enthält
-     frame-ancestors <genehmigte Origins>, und X-Frame-Options ist ABWESEND.
+   - Publish-Header NUR auf den publish-Hosts des Workspaces mit genehmigten
+     Origins (z. B. eine echte veröffentlichte Seite oder /robots.txt):
+       curl -sSI https://publish.all-the.rest/<published-path>       # all-the-rest
+       curl -sSI https://publish.reisinger.pictures/<published-path> # photography
+     Erwartung für jeden gepatchten Workspace: Content-Security-Policy enthält
+     frame-ancestors <dort genehmigte Origins>, und X-Frame-Options ist ABWESEND.
+     Erwartung für jeden NICHT gepatchten Workspace (frame_ancestors: []):
+     X-Frame-Options: DENY und CSP frame-ancestors 'none' — nicht „reparieren“,
+     sondern nur den tatsächlich freigegebenen Workspace geprüft haben.
    - Admin/Share-Header bleiben hart:
        curl -sSI https://spaces.all-the.rest/readyz
        curl -sSI https://share.all-the.rest/<path>

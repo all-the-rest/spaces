@@ -72,6 +72,15 @@ grep -Fxq "SPACES_WORKSPACES=$PATCHED_WORKSPACES" "$ENV"
 [ "$(compgen -G "$TMP/.env.patch-backup.*" | wc -l)" -ge 2 ]
 echo "PASS: append SPACES_ADMIN_HOSTS, other lines byte-for-byte preserved"
 
+# Positive: exact non-empty frame_ancestors origin activates embedding.
+ALLOWED_WORKSPACES="$(ws_with_origin 'https://parent.example:8443')"
+"$PATCH" SPACES_WORKSPACES "$ALLOWED_WORKSPACES" --stack-dir "$TMP" --no-restart >"$LOG_OUT" 2>"$LOG_ERR"
+assert_no_secret "$LOG_OUT" "$LOG_ERR"
+grep -Fxq "SPACES_WORKSPACES=$ALLOWED_WORKSPACES" "$ENV"
+grep -Fxq "SPACES_OIDC_CLIENT_SECRET=$SECRET" "$ENV"
+[ "$(stat -c '%a' -- "$ENV")" = "600" ]
+echo "PASS: non-empty frame_ancestors origin applied, secret unchanged"
+
 neg() {
   local label="$1" key="$2" value="$3"
   cp -- "$ENV" "$BEFORE"
@@ -89,8 +98,20 @@ neg 'invalid JSON' 'SPACES_WORKSPACES' '[{"id":'
 neg 'wildcard frame_ancestors' 'SPACES_WORKSPACES' "$(ws_with_origin 'https://*.example.com')"
 neg 'CSP metacharacter' 'SPACES_WORKSPACES' "$(ws_with_origin 'https://parent.example;sandbox')"
 neg 'trailing colon' 'SPACES_WORKSPACES' "$(ws_with_origin 'https://parent.example:')"
+neg 'invalid IPv6 origin' 'SPACES_WORKSPACES' "$(ws_with_origin 'https://[::::]:443')"
+neg 'IPv6 zone id' 'SPACES_WORKSPACES' "$(ws_with_origin 'https://[fe80::1%25eth0]')"
 neg 'empty workspace array' 'SPACES_WORKSPACES' '[]'
 neg 'invalid admin host' 'SPACES_ADMIN_HOSTS' 'spaces.all-the.rest,bad host'
+
+# Negative: unknown CLI option must not echo the token (could be a secret).
+cp -- "$ENV" "$BEFORE"
+if "$PATCH" "--$SECRET" --stack-dir "$TMP" --no-restart >"$LOG_OUT" 2>"$LOG_ERR"; then
+  echo "FAIL (expected non-zero): unknown option" >&2
+  exit 1
+fi
+cmp -s -- "$ENV" "$BEFORE" || { echo "FAIL (.env changed): unknown option" >&2; exit 1; }
+assert_no_secret "$LOG_OUT" "$LOG_ERR"
+echo "PASS negative: unknown option does not echo token"
 
 # Negative: symlink .env must be rejected without touching the target.
 mv -- "$ENV" "$TMP/.env.real"
