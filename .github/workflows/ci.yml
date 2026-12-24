@@ -154,7 +154,7 @@ jobs:
           trap 'docker stop "$cid" >/dev/null 2>&1 || true' EXIT
           port="$(docker port "$cid" 8080/tcp | head -n1 | cut -d: -f2)"
           for i in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${port}/readyz"; then exit 0; fi
+            if curl -fsS -H 'Host: spaces.all-the.rest' "http://127.0.0.1:${port}/readyz"; then exit 0; fi
             sleep 1
           done
           echo "::error::/readyz did not become ready"
