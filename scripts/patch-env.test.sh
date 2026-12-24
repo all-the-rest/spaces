@@ -113,6 +113,17 @@ cmp -s -- "$ENV" "$BEFORE" || { echo "FAIL (.env changed): unknown option" >&2; 
 assert_no_secret "$LOG_OUT" "$LOG_ERR"
 echo "PASS negative: unknown option does not echo token"
 
+# Negative: write exhaustion must never promote a truncated temp file to .env.
+cp -- "$ENV" "$BEFORE"
+BIG_HOSTS="$(python3 -c 'print("a"*12030, end="")')"
+if ( ulimit -f 8; "$PATCH" SPACES_ADMIN_HOSTS "$BIG_HOSTS" --stack-dir "$TMP" --no-restart ) >"$LOG_OUT" 2>"$LOG_ERR"; then
+  echo "FAIL (expected non-zero): write limit" >&2
+  exit 1
+fi
+cmp -s -- "$ENV" "$BEFORE" || { echo "FAIL (.env changed): write limit" >&2; exit 1; }
+assert_no_secret "$LOG_OUT" "$LOG_ERR"
+echo "PASS negative: write limit leaves .env intact"
+
 # Negative: symlink .env must be rejected without touching the target.
 mv -- "$ENV" "$TMP/.env.real"
 ln -s "$TMP/.env.real" "$ENV"
