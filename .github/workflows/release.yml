@@ -82,16 +82,13 @@ jobs:
           [ "${#sha}" -eq 40 ] || { echo "::error::expected full 40-char sha"; exit 1; }
 
           # Never build or publish from a commit without a green CI gate on that exact SHA.
-          # For automatic rollouts require a push-to-main CI run; for manual/tag/release
-          # builds any green CI gate on the exact SHA is sufficient.
+          # For automatic rollouts require a push-to-main CI run (enforced by the
+          # job-level `if:` from trustworthy workflow_run event context; the
+          # check-runs API does not expose check_suite branch/event fields).
+          # For manual/tag/release builds any green CI gate on the exact SHA suffices.
           runs="$(gh api --paginate "repos/$REPO/commits/$sha/check-runs")"
-          if [ "$EVENT_NAME" = "workflow_run" ]; then
-            gate="$(printf '%s\n' "$runs" | jq -s --arg sha "$sha" \
-              '[.[] | .check_runs[]? | select(.name == "CI gate (push)" and .conclusion == "success" and .head_sha == $sha and .check_suite.head_branch == "main" and .check_suite.event == "push")] | length > 0')"
-          else
-            gate="$(printf '%s\n' "$runs" | jq -s --arg sha "$sha" \
-              '[.[] | .check_runs[]? | select(.name == "CI gate (push)" and .conclusion == "success" and .head_sha == $sha)] | length > 0')"
-          fi
+          gate="$(printf '%s\n' "$runs" | jq -s --arg sha "$sha" \
+            '[.[] | .check_runs[]? | select(.name == "CI gate (push)" and .conclusion == "success" and .head_sha == $sha)] | length > 0')"
           [ "$gate" = "true" ] || { echo "::error::CI gate (push) is not green on $sha"; exit 1; }
 
           extra_tags=""
