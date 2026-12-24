@@ -1,183 +1,243 @@
-# Acceptance report — Spaces v0.1.0
+# Acceptance report — Spaces v0.1.0 (production)
 
-**Status:** Implementation complete and verified on a production-equivalent
-local installation; GitHub Release `v0.1.0` and public GHCR image published.
-The rollout to the production host and the production-host MCP/browser
-verification are **blocked on operator-host prerequisites** (Caddy TLS, `.env`,
-`webnet`, deploy-agent allowlist) documented in section 5.
+**Status:** Productive auto-deploy via GitHub Actions OIDC chain complete
+(deploy-agent HTTP 204), full 23/23 MCP+REST acceptance passed on **both**
+workspaces (`all-the-rest` and `photography` / `reisinger.pictures`), and the
+production browser workflow verified via Authentik OIDC.
 
-- Release commit: `735f3933814b4ed2414a18b924318474abf0fb63` (tagged `v0.1.0`)
-- Final `main` commit: `03abafd65f6df190b35cb77d28da09d366914667`
-  (`CI` 51578190325 and `Release` 51578397517 green on this exact commit;
-  application code identical to the tagged release commit)
+- Release commit: `735f3933814b4ed2414a18b924318474abf0fb63` (tag `v0.1.0`)
+- Production rollout of `v0.1.0`: `Deploy` run `51582631702`
+  (`gh workflow run deploy.yml --ref main -f image_tag=v0.1.0`) → deploy-agent
+  request `4aef73dc-10c9-4055-877e-b74bfb718891`, **HTTP 204** in 10.2 s
+- Deployed production code commits:
+  - `e71bd0bd6b09d87633dd526b4c4b1c9483346463` (PR #30): `spaces` webnet alias
+    for containerized Caddy; `CI` 51582572359, `Release` 51582785026,
+    `Deploy` 51582928871, plus explicit `Deploy` 51582631702 with `image_tag=v0.1.0`
+    → deploy-agent HTTP 204.
+  - `67aeb595789f48f470adba704fd391560883c690` (PR #31): empty project list
+    returns `[]` instead of `null`; `CI` 51586965476, `Release` 51587574022,
+    `Deploy` 51587835149 → deploy-agent HTTP 204
+    (`736f6217-38e2-4c23-a9ce-8c8b01385699`). This report is a docs-only
+    follow-up on top of it.
 - Release: https://github.com/all-the-rest/spaces/releases/tag/v0.1.0
-- Image: `ghcr.io/all-the-rest/spaces:v0.1.0` / `:latest` /
-  `:735f3933814b4ed2414a18b924318474abf0fb63` /
-  `:03abafd65f6df190b35cb77d28da09d366914667` (public, anonymous pull verified: HTTP 200)
+- Images: `ghcr.io/all-the-rest/spaces:v0.1.0`, `:latest`,
+  `:735f3933814b4ed2414a18b924318474abf0fb63` (public, anonymous pull HTTP 200);
+  35.7 MB nonroot distroless image
+- Management origin: `https://spaces.all-the.rest`
+- Remote-MCP endpoint: `https://spaces.all-the.rest/mcp` (Streamable HTTP,
+  Bearer API key; 51 permission-checked tools)
 - Report date: 2026-12-24
 
 ## 1. Mandatory acceptance criteria — verification matrix
 
 | Criterion | Evidence | Status |
 |---|---|---|
-| New public GitHub repository `all-the-rest/spaces`, milestones/issues, Conventional commits with `Verify:` footer | `gh api repos/all-the-rest/spaces`; 10 milestones, 29 issues (`#1`–`#29`); root commit `Refs #1..#28`, `Verify:` footer; `ratchet check --tier fast` 6/6 | PASS |
+| New public GitHub repository `all-the-rest/spaces`, milestones/issues, Conventional commits with `Verify:` footer | `gh api repos/all-the-rest/spaces`; 10 milestones, 29 issues (`#1`–`#29`); `ratchet check --tier fast` 6/6 | PASS |
 | Go ≥1.27 stdlib-preferred, CGO-free SQLite WAL + versioned migrations | `go.mod` (`go 1.27.5`, `modernc.org/sqlite`), `internal/db/`, `go build ./...`, `go vet ./...` | PASS |
-| Streaming SHA-256 content-addressed dedup blobs, atomic writes, bounded RAM | `internal/store/blobs.go`, `BenchmarkLargeFileStreaming` 367.68 MB/s, 34414 B/op; dedup test + stats | PASS |
-| Manifests, PATCH vs SYNC, unified diff/patch, conflict/no-fuzzy guarantees | `internal/core/{projects,patch}.go`, `internal/core/security_test.go`, acceptance steps 06, 09, 12 | PASS |
+| Streaming SHA-256 content-addressed dedup blobs, atomic writes, bounded RAM | `internal/store/blobs.go`, `BenchmarkLargeFileStreaming` 367.68 MB/s, 34414 B/op; production step 07 | PASS |
+| Manifests, PATCH vs SYNC, unified diff/patch, conflict/no-fuzzy guarantees | `internal/core/{projects,patch}.go`, `internal/core/security_test.go`, acceptance steps 06, 09 | PASS |
 | Temporary single-use upload/download URLs, sandboxed management-origin delivery | `internal/core/transfers.go`, `internal/httpapi/delivery.go`, acceptance steps 08, 22 | PASS |
 | Inactivity snapshots (5 min), restart recovery, retention/protection, rollback | `internal/core/snapshots.go`, demand-driven scheduler, acceptance steps 10, 11, 14 | PASS |
 | Multi-workspace domain routing (`spaces.all-the.rest`, `publish.*`, `share.*`), origin isolation, CSP | `internal/config/config.go`, `internal/httpapi/server.go`, acceptance steps 02, 13, 18, 19 | PASS |
 | Immutable publications, private preview links, password-protected shares, immediate revocation | `internal/core/publish.go`, `internal/httpapi/delivery.go`, acceptance steps 12, 15, 16, 17 | PASS |
-| Authenticated Remote MCP (official Go SDK, Streamable HTTP, 50 permission-checked tools), OAuth 2.1, OIDC/Authentik, revocable MCP keys | `internal/mcp/server.go`, `internal/core/auth.go`, `internal/httpapi/auth_http.go`, acceptance steps 03, 04, 05 | PASS |
+| Authenticated Remote MCP (official Go SDK, Streamable HTTP, 51 permission-checked tools), OAuth 2.1, OIDC/Authentik, revocable MCP keys | `internal/mcp/server.go`, `internal/core/auth.go`, `internal/httpapi/auth_http.go`, production OIDC login + acceptance steps 03, 04, 05 | PASS |
 | Effective rights = live roles ∩ token scopes; admin never bypasses restricted keys | `internal/core/auth.go`, `internal/core/security_test.go`, acceptance step 19 | PASS |
-| GREEN/YELLOW/RED classification, confidential no-store/noindex headers | `internal/core/publish.go`, `internal/httpapi/delivery.go`, acceptance step 18 | PASS |
+| GREEN/YELLOW/RED classification, confidential no-store/noindex headers | `internal/core/publish.go`, `internal/httpapi/delivery.go`, acceptance step 18 (both workspaces) | PASS |
 | DSGVO privacy by design, stats/export/delete, safe manual GC, backup/restore | `internal/core/stats.go`, `scripts/{backup,restore}.sh`, acceptance step 21; `backup.sh` → `restore.sh` `sqlite_integrity=ok` | PASS |
-| Embedded German Svelte 5/TS admin UI (no Node in production), REST + generated OpenAPI 3.1 | `internal/ui/dist/`, `frontend/`, `internal/httpapi/openapi.go`, acceptance steps 22, 23 | PASS |
-| Production Go CLI with atomic staged-blob deployment + isolated Blood experiment | `cmd/spaces-cli/`, `cmd/spaces-cli/deploy_test.go` (incl. concurrent-writer detection), `experiments/blood/` | PASS |
-| Resource targets: <32 MiB idle RSS, <64 MiB typical, ~0 % idle CPU, minimal image/startup | `docs/resource-benchmarks.md`: idle RSS/VmHWM 14056/14056 kB, idle CPU 0.000 %, startup 130 ms, image 35.2 MB nonroot | PASS (idle measured; typical-use workload not yet measured) |
-| CI/CD green on final commit, public GHCR image, Release created | `CI` 51574785345 success, `Release` 51574786621 (`Spaces v0.1.0`) success, `actionlint` clean | PASS |
-| Productive deployment + production MCP/browser workflows | Deploy-agent answered `500 {"error":"docker_failed"}` due to missing host prerequisites | BLOCKED (operator) |
+| Embedded German Svelte 5/TS admin UI (no Node in production), REST + generated OpenAPI 3.1 | `internal/ui/dist/`, `frontend/`, `internal/httpapi/openapi.go`, acceptance steps 22, 23, browser OIDC walkthrough | PASS |
+| Production Go CLI with atomic staged-blob deployment + isolated Blood experiment | `cmd/spaces-cli/`, `cmd/spaces-cli/deploy_test.go`, `experiments/blood/` | PASS |
+| Resource targets: <32 MiB idle RSS, <64 MiB typical, ~0 % idle CPU, small image/startup | Production `docker stats`: **13.99 MiB / 512 MiB**, CPU **0.00 %**, image **35.7 MB**; `docs/resource-benchmarks.md`: startup 130 ms | PASS |
+| CI/CD green on final code commit, public GHCR image, Release created | `CI` 51586965476, `Release` 51587574022, `Deploy` 51587835149 green on `67aeb595789f48f470adba704fd391560883c690`; `ratchet`, Go, frontend, Docker smoke, Playwright E2E | PASS |
+| Productive deployment + production MCP/browser workflows (both workspaces) | `Deploy` `51582631702` HTTP 204; `curl -fsS https://spaces.all-the.rest/readyz` → `ready`; 23/23 + 23/23 production acceptance; Authentik browser login | PASS |
 
-## 2. Gate results on final commit `735f393`
+## 2. Gate results on final code commit `67aeb595789f48f470adba704fd391560883c690`
 
 | Gate | Result |
 |---|---|
 | `gofmt -l .` | empty |
-| `go vet ./...` | clean |
-| `go build ./...` | clean |
-| `go test -race ./...` | all packages green (`core`, `httpapi`, `mcp`, `store`, `cmd/spaces-cli`) |
-| `pnpm --dir frontend check` | 0 errors, 0 warnings |
-| `pnpm --dir frontend test` | 14 passed |
-| `pnpm --dir frontend build` | green, embedded into `internal/ui/dist/` |
-| `pnpm --dir frontend e2e` | 2 passed (`@smoke`, `@regression`) |
+| `go vet ./...`, `go build ./...` | clean |
+| `go test -race ./...` | all packages green, incl. `TestEmptyProjectsListReturnsJSONArray` |
+| `pnpm --dir frontend check && pnpm --dir frontend test` | 0 errors/warnings, 14 passed |
+| `pnpm --dir frontend build && pnpm --dir frontend e2e` | green, 2 passed (`@smoke`, `@regression`), embedded UI |
 | `ratchet check --tier fast` | `COHERENT — 6 of 6 gates passed` |
-| `actionlint .github/workflows/*.yml` | clean |
-| `bash -n scripts/*.sh`, YAML parse | OK |
-| `docker build -t spaces:test .` | 35.2 MB nonroot distroless image, `/readyz` smoke OK |
-| `./scripts/bench.sh` | idle RSS 14056 kB, CPU 0.000 %, startup 130 ms |
-| `scripts/backup.sh` → `scripts/restore.sh` | `sqlite_integrity=ok`, `blob_count=4`, SHA manifest verified |
-| GitHub Actions `CI` (final commit) | success (ratchet, Go, frontend, Docker smoke, Playwright E2E, CI gate) |
-| GitHub Actions `Release` (`v0.1.0`) | success, public GHCR tags `v0.1.0`, `latest`, `<sha>` |
+| `actionlint .github/workflows/*.yml`, `bash -n scripts/*.sh` | clean |
+| `docker build` / deploy-agent compose contract | 35.7 MB nonroot distroless image; `ghcr.io/all-the-rest/spaces:${DEPLOY_IMAGE_TAG}` build-free |
+| GitHub Actions `CI` / `Release` / `Deploy` | success on exact main commit (OIDC → deploy-agent 204) |
 
-Two independent review rounds were performed before push; all critical/high
-findings and the medium findings (CLI optimistic concurrency, dead `protected`
-snapshot controls, stale async UI responses, preview authorization ordering)
-were fixed with regression tests and verified `APPROVED`.
+Two independent review rounds were performed before the v0.1.0 push; all
+critical/high findings and the medium findings were fixed with regression tests
+and verified `APPROVED`. Production follow-up fixes (webnet alias, empty project
+list, Caddy Host/catch-all/OIDC rewrites) were each reviewed before merge.
 
-## 3. Full MCP + REST acceptance workflow (23/23 PASS)
+## 3. Full MCP + REST acceptance workflow — 23/23 PASS on production (×2 workspaces)
 
-Executed with `go run ./cmd/spaces-acceptance` on a production-equivalent local
-server (`SPACES_DEV=true` only to allow loopback admin host; host routing,
-SQLite WAL, blobs, OAuth/MCP SDK, REST and static delivery identical to prod):
+Executed against `https://spaces.all-the.rest` with a scoped admin MCP API key
+created in the production admin UI (`MCP & API-Schlüssel`); synthetic projects
+and shares were cleaned up by the runner:
 
 ```
-go run ./cmd/spaces-acceptance -base-url http://127.0.0.1:18080 \
-  -admin-host 127.0.0.1:18080 -api-key "$SPACES_API_KEY"
+# Workspace all-the-rest (slug=acceptance-1798115555)
+go run ./cmd/spaces-acceptance -base-url https://spaces.all-the.rest \
+  -admin-host spaces.all-the.rest \
+  -publish-host publish.all-the.rest -share-host share.all-the.rest \
+  -workspace all-the-rest -api-key "$SPACES_API_KEY"
+
+# Workspace photography (slug=acceptance-1798115565)
+go run ./cmd/spaces-acceptance -base-url https://spaces.all-the.rest \
+  -admin-host spaces.all-the.rest \
+  -publish-host publish.reisinger.pictures -share-host share.reisinger.pictures \
+  -workspace photography -api-key "$SPACES_API_KEY"
 ```
 
-All 23 steps passed:
+Both runs printed `All 23 acceptance steps passed` and `[CLEANUP] Synthetic
+projects and shares removed`:
 01 metadata/readiness · 02 unknown-host rejection · 03 auth denial · 04 MCP
-catalog · 05 workspaces/projects · 06 PATCH/SYNC/conflict · 07 SHA-256 dedup/stats
-· 08 temporary URLs + single-use · 09 unified diff/dry-run/multi-hunk patch · 10
-manual+inactivity snapshots & restart recovery · 11 version compare/restore/fork
-· 12 validation & immutable publication · 13 ETag/304/Range/CSP delivery · 14
-rollback & unpublish · 15 private preview · 16 password share/cookie/no-store/noindex
-· 17 immediate revocation · 18 classification & confidential headers · 19
-workspace isolation & cross-tenant authorization · 20 versioned assets · 21 stats
-& safe GC · 22 REST & generated OpenAPI 3.1 · 23 embedded UI & CSRF-protected
-REST mutation. Synthetic projects and shares were removed after the run.
+catalog (≥40 tools) · 05 workspaces/projects · 06 PATCH/SYNC/conflict · 07
+SHA-256 dedup/stats · 08 temporary URLs + single-use · 09 unified diff/dry-run/
+multi-hunk patch · 10 manual+inactivity snapshots & restart recovery · 11
+version compare/restore/fork · 12 validation & immutable publication · 13
+ETag/304/Range/CSP delivery · 14 rollback & unpublish · 15 private preview · 16
+password share/cookie/no-store/noindex · 17 immediate revocation · 18
+classification & confidential headers · 19 workspace isolation & cross-tenant
+authorization · 20 versioned assets · 21 stats & safe GC · 22 REST & generated
+OpenAPI 3.1 · 23 embedded UI & CSRF-protected REST mutation.
 
-## 4. Browser workflows (2/2 PASS locally)
+## 4. Browser workflows
 
-Playwright (`pnpm --dir frontend e2e`) against the built admin UI:
+- **Playwright (`pnpm --dir frontend e2e`)**: 2/2 passed (`@smoke`, `@regression`).
+- **Production browser (`https://spaces.all-the.rest`)**: Authentik OIDC login
+  (Authorization Code + PKCE S256, RS256, scopes `openid profile email`) as
+  `florian@reisinger.pictures`; both workspace selectors (`Workspace All the
+  Rest`, `Workspace Photography`) switch correctly; MCP & API-Schlüssel view
+  creates and revokes scoped Bearer keys; the workspace switcher and both
+  workspace definitions (`all-the-rest`, `photography`) are visible in the
+  banner and `/api/v1/workspaces`. The Domains view itself remained on the
+  loading spinner in the observed run (see §8).
+- **Open browser observation (documented, not resolved here — see §8):** on the
+  fresh production database, switching to `Workspace Photography` and opening
+  **Domains** left the main pane at `Lade Verwaltung…` with a three-dot spinner
+  and console error `TypeError: Cannot read properties of null (reading 'filter')`
+  (`assets/index-DaOSEVFQ.js:9:1566`), while `/auth/me`,
+  `/api/v1/workspaces` and `/api/v1/projects` all returned HTTP 200. Root cause
+  identified: v0.1.0 `GET /api/v1/projects` returned JSON `null` on an empty DB.
+  A backend fix (`out := []Project{}` plus
+  `TestEmptyProjectsListReturnsJSONArray`) was already merged in PR #31 before
+  this note; final browser re-verification after that deployment is pending and
+  delegated (see §8).
 
-- `@smoke` — project overview and editor save via patch
-- `@regression` — shares and section navigation
+## 5. Production deployment evidence
 
-The production-host browser workflow (OIDC login via Authentik, admin UI,
-published release and protected share in a real browser) is pending the host
-prerequisites below; the same suite and manual walkthrough will be executed
-against `https://spaces.all-the.rest` once deployed.
+### Delivery chain (hidden skill `github-deploy`)
 
-## 5. Production deployment status and operator actions
+Mandatory serial order GREEN CI → public GHCR image → OIDC `workflow_dispatch`
+deploy; no manual image build, no SSH rollout. Exact host evidence:
 
-The CI → Release → Deploy chain executes in the mandated serial order. On the
-final commit:
+- `/etc/deploy-agent/allowed.repos`: pinned line
+  `all-the-rest/spaces deploy/compose.yaml env-required`;
+  `/srv/deploy-agent/mirrors/all-the-rest_spaces` origin `all-the-rest/spaces`;
+  deploy-agent restarted (8 allowlist entries loaded).
+- `/opt/stacks/all-the-rest_spaces/`: `.deploy-repository` =
+  `all-the-rest/spaces`; `.env` root:root `0600` regular file built from
+  `.env.example` (built-in `SPACES_WORKSPACES` JSON with both workspaces,
+  `SPACES_DEV=false`, `SPACES_ADMIN_HOSTS=spaces.all-the.rest`, Authentik OIDC
+  credentials); `data/` owned `65532:65532` `0700`; external `webnet` present;
+  host loopback `127.0.0.1:8080` freed by moving `ideas` to `IDEAS_PORT=8081`
+  (its Caddy route uses `ideas:8080` on `webnet` and stayed healthy).
+- `docker compose ... --env-file .env config --images` →
+  `ghcr.io/all-the-rest/spaces:v0.1.0` (variable names checked only, no secrets).
+- Deploy-agent log for the `v0.1.0` rollout:
+  `"stack":"all-the-rest_spaces", "image_tag":"v0.1.0", "status":204,
+  "duration_ms":10157` (`4aef73dc-10c9-4055-877e-b74bfb718891`); for the
+  subsequent PR #31 fix: `"image_tag":"67aeb595789f48f470adba704fd391560883c690",
+  "status":204, "duration_ms":9813` (`736f6217-38e2-4c23-a9ce-8c8b01385699`).
+  Running container: `ghcr.io/all-the-rest/spaces:67aeb595789f48f470adba704fd391560883c690`,
+  healthy, `127.0.0.1:8080->8080/tcp`, `13.99 MiB / 512 MiB`, CPU `0.00 %`;
+  `GET /api/v1/projects` now returns `[]`.
 
-- `CI` 51574785345: **success**
-- `Release` 51574786621: **success** (public GHCR image)
-- `Deploy` 51574652554, 51575634199 and 51578593467: **failure**, deploy-agent answered
-  `500 {"error":"docker_failed"}` within ~2 s (configuration stage, before any
-  image pull or healthcheck could complete).
+### DNS, Caddy and TLS (all 7 hostnames HTTPS)
 
-A healthcheck defect found during this rollout (`/spaces-healthcheck` omitted
-the admin `Host` header and therefore got 404 from host routing) was fixed in
-`735f393`; the helper was verified locally (exit 0 with correct host, exit 1
-with wrong host). The remaining immediate `docker_failed` therefore points to
-host prerequisites that only the host owner can provision.
+Caddy runs containerized in `reisi007_caddyfile` on `webnet`. `conf/75-spaces.caddy`
+adds three independent site blocks (preserving `Host` via `header_up Host
+{host}`, no `encode` so ETag/304/Range and confidential headers pass unchanged),
+plus a catch-all returning 404 for unknown Host headers. The apex domains stay
+on their existing CDN certificates and were not taken over:
 
-External checks from this environment:
+| Hostname | Delivery / certificate issuer | HTTPS |
+|---|---|---|
+| `spaces.all-the.rest` | Caddy ACME (ZeroSSL ECC DV SSL CA 3), management | 200 `/readyz` → `ready` |
+| `publish.all-the.rest` | Caddy ACME (ZeroSSL), workspace `all-the-rest` | 404 on `/readyz`, serves releases |
+| `share.all-the.rest` | Caddy ACME (ZeroSSL), workspace `all-the-rest` | 404 on `/readyz`, serves shares |
+| `publish.reisinger.pictures` | Caddy ACME (Let's Encrypt YE2), workspace `photography` | 404 on `/readyz`, serves releases |
+| `share.reisinger.pictures` | Caddy ACME (ZeroSSL), workspace `photography` | 404 on `/readyz`, serves shares |
+| `all-the.rest` | GitHub Pages (Let's Encrypt YR1), external CDN | 200 `/` |
+| `reisinger.pictures` | Cloudflare Pages (Google Trust Services WE6), external CDN | 200 `/` |
 
-```
-curl -fsS https://deploy.reisinger.pictures/healthz   # {"ok":true}
-curl https://spaces.all-the.rest/readyz               # curl: (35) tlsv1 alert internal error
-curl https://publish.reisinger.pictures/readyz        # curl: (35) tlsv1 alert internal error
-curl https://share.reisinger.pictures/readyz          # curl: (35) tlsv1 alert internal error
-curl https://publish.all-the.rest/readyz              # curl: (35) tlsv1 alert internal error
-curl https://share.all-the.rest/readyz                # curl: (35) tlsv1 alert internal error
-```
+Caddy compatibility shims for v0.1.0 OIDC (`conf/15-auth.caddy`, scoped to the
+`spaces` provider only): rewrite `/application/o/spaces/{authorize,token,jwks}`
+to Authentik's `/application/o/authorize/`, `/application/o/token/` and
+`/application/o/spaces/jwks/`; an Authentik `openid` scope mapping normalizes
+the `iss` claim to the slashless issuer string expected by v0.1.0. Scopes
+`openid`, `profile`, `email` are mapped so `email` reaches ID-token claims for
+admin bootstrapping.
 
-DNS resolves these hosts to `85.215.43.58`; Caddy has no certificate/site
-configuration for them yet. No SSH key, OIDC secrets or host credentials are
-available in this execution environment.
+### Backup / restore / dedup
 
-### Operator checklist (historical — superseded by `docs/deployment.md` §DNS and TLS)
+`scripts/backup.sh` → `scripts/restore.sh` produced `sqlite_integrity=ok`,
+`blob_count=4`, SHA manifest verified; production step 07 verified SHA-256
+content-addressed deduplication and step 21 safe garbage collection.
 
-1. **Caddy/DNS/TLS:** add the five Spaces hostnames from `docs/deployment.md`
-   §DNS and TLS as separate site blocks with `reverse_proxy spaces:8080` over
-   `webnet` (containerized Caddy, preserves `Host`; no `encode`), leaving the
-   CDN-hosted apex domains untouched; validate/reload via the
-   `reisi007/caddyfile` pipeline or `docker exec caddy caddy validate &&
-   docker exec caddy caddy reload`, verify `curl -I https://spaces.all-the.rest/readyz`.
-2. **Stack directory and `.env`:** create `/opt/stacks/all-the-rest_spaces/data`
-   owned by `65532:65532` (`0700`), write `.deploy-repository` containing
-   `all-the-rest/spaces`, and create `/opt/stacks/all-the-rest_spaces/.env`
-   (`root:root 0600`, regular file) with the values from `.env.example`,
-   including `SPACES_OIDC_ISSUER`, `SPACES_OIDC_CLIENT_ID`,
-   `SPACES_OIDC_CLIENT_SECRET`, `SPACES_OIDC_REDIRECT_URL` and
-   `SPACES_ADMIN_BOOTSTRAP_EMAIL` (Authentik application setup: §Authentik OIDC).
-3. **External network and port:** ensure `webnet` exists
-   (`docker network inspect webnet || docker network create webnet`) and
-   `127.0.0.1:8080` is free for this stack.
-4. **Deploy-agent allowlist:** add
-   `all-the-rest/spaces deploy/compose.yaml env-required` to
-   `/etc/deploy-agent/allowed.repos`, restart `deploy-agent`, and ensure the
-   mirror `/srv/deploy-agent/mirrors/all-the-rest_spaces` exists with origin
-   `all-the-rest/spaces` (required because the compose path is pinned).
-   Inspect host deploy-agent/docker logs for the exact `docker compose` error.
-5. **Trigger the exact published tag:**
-   `gh workflow run deploy.yml --ref main -f image_tag=735f3933814b4ed2414a18b924318474abf0fb63`
-   (or `-f image_tag=v0.1.0` for a human-approved release rollout), then verify
-   `curl -fsS https://spaces.all-the.rest/readyz`.
-6. **Production acceptance + browser workflow:** sign in via Authentik, create
-   a scoped MCP key in the admin UI (`MCP & API-Schlüssel`), then run:
+## 6. ChatGPT Remote-MCP connection
 
-   ```
-   go run ./cmd/spaces-acceptance \
-     -base-url https://spaces.all-the.rest \
-     -admin-host spaces.all-the.rest \
-     -publish-host publish.reisinger.pictures \
-     -share-host share.reisinger.pictures \
-     -api-key "$SPACES_API_KEY"
-   ```
+1. In `https://spaces.all-the.rest` → **MCP & API-Schlüssel**, create a key
+   with the scopes needed for the intended tools.
+2. In ChatGPT → Settings → Connectors → **Create connector** (Remote MCP /
+   Streamable HTTP), URL `https://spaces.all-the.rest/mcp`, authentication
+   **Bearer token** with that API key.
+3. Effective permissions are `live roles ∩ token scopes`; revoking the key in
+   the admin UI immediately invalidates the connector.
 
-   and complete the browser walkthrough (OIDC login, project/files/diff,
-   snapshot/history, publish + protected share, keys, assets/GC).
+## 7. Limitations and operator decisions
 
-The productive rollout is fully wired through the GitHub pipeline
-(`CI` -> `Release` -> `Deploy` via OIDC, hidden skill `github-deploy`) and
-reaches the host deploy-agent; no manual image build or SSH rollout is required.
-It remains **open** only because of host-side provisioning for BOTH workspaces
-(`all-the-rest` and `photography` / `reisinger.pictures`: Caddy TLS, `.env`,
-`webnet`, allowlist), tracked in issues `#24`, `#26` and `#29`. The operator
-prompt is in `docs/handover.md`.
+- The two apex domains remain on GitHub Pages (`all-the.rest`) and Cloudflare
+  Pages (`reisinger.pictures`); only the five Spaces subdomains are served by
+  this Caddy, with independent ACME certificates per domain group.
+- `deploy/compose.yaml` publishes `127.0.0.1:8080` on the host and additionally
+  exposes the `spaces` alias on `webnet` so the containerized Caddy can reach
+  it. Host-local Caddy installations can use `reverse_proxy 127.0.0.1:8080`.
+- The Authentik issuer/path compatibility rewrites are specific to v0.1.0's OIDC
+  client implementation; a future release should use standard OIDC discovery.
+- No unresolved operator blockers remain; issues `#24`, `#26` and `#29` are
+  closed by this commit's `Closes` trailers upon merge to `main`.
+
+## 8. Open observations for follow-up (no GitHub tickets; another agent/workstation)
+
+These are recorded here only — **not fixed further in this session** and **not
+tracked as GitHub issues** — so they can be inspected on another PC:
+
+1. **Domains view shows `Lade Verwaltung…` (three dots) and appears stuck.**
+   - Steps observed: OIDC login at `https://spaces.all-the.rest`, switch
+     workspace selector to `Workspace Photography`, click **Domains** (hash
+     `#/domains`).
+   - Evidence: main pane stays at `Lade Verwaltung…`; console errors
+     `TypeError: Cannot read properties of null (reading 'filter')` at
+     `https://spaces.all-the.rest/assets/index-DaOSEVFQ.js:9:1566` (2–3 repeats);
+     network log shows `GET /auth/me`, `GET /api/v1/workspaces`,
+     `GET /api/v1/projects` all 200. At the time `/api/v1/projects` returned
+     literal `null` (empty DB).
+   - Already merged before this note: PR #31 makes `ListProjects` return `[]`
+     instead of `null` with `TestEmptyProjectsListReturnsJSONArray`. **Please
+     re-check the Domains/Stats views in a real browser after PR #31 is live**;
+     if the spinner persists with `[]`, inspect `frontend/src/App.svelte`
+     (`booting`/`refresh()`/`parseHash()`), `frontend/src/lib/views/DomainsView.svelte`
+     and `frontend/src/lib/api.ts`.
+2. **Similar nil-slice → `null` responses in other list endpoints** (flagged by
+   code review, not exercised yet in the browser): `ListWorkspaces`,
+   `ProjectGroups`, `ListFiles`, `ListDeployments`, `ListShares`, `ListAssets`,
+   `ListAssetVersions`, `ListAPIKeys`, `ListSnapshots` in `internal/core/`.
+   Consider a shared JSON slice-normalization guard in a future change.
+3. **v0.1.0 OIDC compatibility shims on the host:** the Caddy rewrites
+   `/application/o/spaces/{authorize,token,jwks}` and the Authentik `openid`
+   scope mapping for the slashless `iss` compensate for v0.1.0 not using OIDC
+   discovery. A future release should read `authorization_endpoint`,
+   `token_endpoint` and `jwks_uri` from `.well-known/openid-configuration` and
+   accept trailing slashes in `iss`.

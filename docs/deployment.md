@@ -116,19 +116,30 @@ and are deliberately not added as Caddy sites:
 spaces.all-the.rest {
     header -Server
     import security_headers
-    reverse_proxy spaces:8080
+    reverse_proxy spaces:8080 {
+        header_up Host {host}
+    }
 }
 
 publish.all-the.rest, share.all-the.rest {
     header -Server
     import security_headers
-    reverse_proxy spaces:8080
+    reverse_proxy spaces:8080 {
+        header_up Host {host}
+    }
 }
 
 publish.reisinger.pictures, share.reisinger.pictures {
     header -Server
     import security_headers
-    reverse_proxy spaces:8080
+    reverse_proxy spaces:8080 {
+        header_up Host {host}
+    }
+}
+
+# Unknown Host headers must not fall back to the first Spaces site.
+https://, http:// {
+    respond "Not Found" 404
 }
 ```
 

@@ -77,12 +77,17 @@ Host prerequisites (exact commands in docs/deployment.md):
    `webnet`, so it reaches Spaces via `reverse_proxy spaces:8080` (network
    alias in `deploy/compose.yaml`; Spaces still publishes 127.0.0.1:8080 on the
    host), without `encode` so ETag/304/Range and confidential headers pass
-   through unchanged. Example per-site block:
+   through unchanged. Example per-site block (explicit `header_up Host {host}`
+   hardens Host preservation through rewrites/fallbacks):
      <hostname> {
          header -Server
          import security_headers
-         reverse_proxy spaces:8080
+         reverse_proxy spaces:8080 {
+             header_up Host {host}
+         }
      }
+   Add a catch-all `https://, http:// { respond "Not Found" 404 }` so unknown
+   Host headers do not fall back to the first Spaces site.
    Roll out via `reisi007/caddyfile` (`.github/workflows/deploy.yml`, OIDC) or
    `docker exec caddy caddy validate --config /etc/caddy/Caddyfile &&
    docker exec caddy caddy reload --config /etc/caddy/Caddyfile`.
