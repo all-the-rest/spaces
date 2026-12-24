@@ -17,11 +17,18 @@ import (
 )
 
 func setupTestServer(t *testing.T) (*httptest.Server, *core.App, string) {
+	return setupTestServerWithConfig(t, nil)
+}
+
+func setupTestServerWithConfig(t *testing.T, configure func(*config.Config)) (*httptest.Server, *core.App, string) {
 	t.Helper()
 	cfg, _ := config.Load()
 	cfg.DataDir = t.TempDir()
 	cfg.Dev = true
 	cfg.InactivityInterval = time.Minute
+	if configure != nil {
+		configure(&cfg)
+	}
 	app, err := core.New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -182,6 +189,9 @@ func TestRESTWorkflowDeliveryAndRanges(t *testing.T) {
 	if etag == "" || !strings.Contains(pubResp.Header.Get("Content-Security-Policy"), "default-src") {
 		t.Fatalf("missing ETag or CSP: %v", pubResp.Header)
 	}
+	if pubResp.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(pubResp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("publish framing must be denied without allowlist: %v", pubResp.Header)
+	}
 	condReq, _ := http.NewRequest("GET", ts.URL+"/architecture/", nil)
 	condReq.Host = "publish.all-the.rest"
 	condReq.Header.Set("If-None-Match", etag)
@@ -334,6 +344,76 @@ func TestEmptyProjectsListReturnsJSONArray(t *testing.T) {
 	}
 	if strings.TrimSpace(string(b)) != "[]" {
 		t.Fatalf("empty project list must be a JSON array, got %s", b)
+	}
+}
+
+func TestPublishFrameAncestorsAllowlist(t *testing.T) {
+	ts, _, token := setupTestServerWithConfig(t, func(cfg *config.Config) {
+		for i := range cfg.Workspaces {
+			if cfg.Workspaces[i].ID == "all-the-rest" {
+				cfg.Workspaces[i].FrameAncestors = []string{"https://parent.example", "https://other.example"}
+			}
+		}
+	})
+	adminHost := "spaces.all-the.rest"
+
+	resp, b := doReq(t, "POST", ts.URL+"/api/v1/projects", adminHost, token, map[string]any{
+		"workspace_id": "all-the-rest", "slug": "embeddable", "title": "Embeddable", "classification": "GREEN",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create project: %d %s", resp.StatusCode, b)
+	}
+	var pr core.Project
+	_ = json.Unmarshal(b, &pr)
+	content := []byte("<h1>Embedded</h1>\n")
+	resp, b = doReq(t, "PUT", ts.URL+"/api/v1/projects/"+pr.ID+"/files", adminHost, token, map[string]any{
+		"mode": "patch", "files": []any{map[string]any{"path": "index.html", "content": b64(content), "mime": "text/html"}},
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("write files: %d %s", resp.StatusCode, b)
+	}
+	resp, b = doReq(t, "POST", ts.URL+"/api/v1/projects/"+pr.ID+"/publish", adminHost, token, map[string]any{"confirm_classification": true})
+	if resp.StatusCode != 200 {
+		t.Fatalf("publish: %d %s", resp.StatusCode, b)
+	}
+
+	pubReq, _ := http.NewRequest("GET", ts.URL+"/embeddable/", nil)
+	pubReq.Host = "publish.all-the.rest"
+	pubResp, pubBody, _ := readResp(http.DefaultClient.Do(pubReq))
+	if pubResp.StatusCode != 200 || string(pubBody) != string(content) {
+		t.Fatalf("public delivery: %d %q", pubResp.StatusCode, pubBody)
+	}
+	wantFrame := "frame-ancestors https://parent.example https://other.example"
+	if !strings.Contains(pubResp.Header.Get("Content-Security-Policy"), wantFrame) {
+		t.Fatalf("publish CSP missing allowlist %q: %v", wantFrame, pubResp.Header)
+	}
+	if pubResp.Header.Get("X-Frame-Options") != "" {
+		t.Fatalf("publish X-Frame-Options must be omitted: %v", pubResp.Header)
+	}
+
+	// Share origin always denies framing, even for the same project.
+	resp, b = doReq(t, "POST", ts.URL+"/api/v1/shares", adminHost, token, map[string]any{
+		"project_id": pr.ID, "label": "unprotected", "confirm_classification": true,
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create share: %d %s", resp.StatusCode, b)
+	}
+	var sh core.Share
+	_ = json.Unmarshal(b, &sh)
+	shareReq, _ := http.NewRequest("GET", ts.URL+"/"+sh.Token+"/", nil)
+	shareReq.Host = "share.all-the.rest"
+	shareResp, _, _ := readResp(http.DefaultClient.Do(shareReq))
+	if shareResp.StatusCode != 200 {
+		t.Fatalf("share delivery: %d", shareResp.StatusCode)
+	}
+	if shareResp.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(shareResp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("share framing must be denied: %v", shareResp.Header)
+	}
+
+	// Admin origin keeps DENY via hostRouter.
+	adminResp, _ := doReq(t, "GET", ts.URL+"/readyz", adminHost, "", nil)
+	if adminResp.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(adminResp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("admin framing must be denied: %v", adminResp.Header)
 	}
 }
 

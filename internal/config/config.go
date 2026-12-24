@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,13 +12,14 @@ import (
 
 // WorkspaceConfig describes one publishing domain and its hostnames.
 type WorkspaceConfig struct {
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	BaseDomain           string `json:"base_domain"`
-	PublishHost          string `json:"publish_host"`
-	ShareHost            string `json:"share_host"`
-	ClassificationPolicy string `json:"classification_policy"` // permissive | confirm | restrictive
-	SecurityProfile      string `json:"security_profile"`      // static | interactive | confidential
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	BaseDomain           string   `json:"base_domain"`
+	PublishHost          string   `json:"publish_host"`
+	ShareHost            string   `json:"share_host"`
+	ClassificationPolicy string   `json:"classification_policy"` // permissive | confirm | restrictive
+	SecurityProfile      string   `json:"security_profile"`      // static | interactive | confidential
+	FrameAncestors       []string `json:"frame_ancestors,omitempty"`
 }
 
 // Config holds all runtime configuration. All hostnames are configurable.
@@ -94,10 +96,59 @@ func Load() (Config, error) {
 	} else {
 		cfg.Workspaces = DefaultWorkspaces()
 	}
+	for i := range cfg.Workspaces {
+		ancestors, err := validateFrameAncestors(cfg.Dev, cfg.Workspaces[i].FrameAncestors)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.Workspaces[i].FrameAncestors = ancestors
+	}
 	if cfg.OIDCIssuer != "" && (cfg.OIDCClientID == "" || cfg.OIDCClientSecret == "") {
 		return cfg, fmt.Errorf("OIDC enabled but client id/secret missing")
 	}
 	return cfg, nil
+}
+
+// validateFrameAncestors normalizes and validates exact-origin frame-ancestors entries.
+// An empty list means framing is denied. Only https origins are allowed in production;
+// http origins are additionally accepted in dev mode for local iframe tests.
+func validateFrameAncestors(dev bool, entries []string) ([]string, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(entries))
+	for _, raw := range entries {
+		invalid := func(reason string) error {
+			return fmt.Errorf("SPACES_WORKSPACES: invalid frame_ancestors entry %q: %s", raw, reason)
+		}
+		if raw == "" || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, "* \t\r\n") {
+			return nil, invalid("expected exact origin")
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			return nil, invalid(err.Error())
+		}
+		if u.Opaque != "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+			return nil, invalid("only scheme and host[:port] are allowed")
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "https" && !(dev && scheme == "http") {
+			return nil, invalid("scheme must be https")
+		}
+		host := strings.ToLower(u.Host)
+		if u.Hostname() == "" || strings.ContainsAny(host, "* \t\r\n") {
+			return nil, invalid("invalid host")
+		}
+		if port := u.Port(); port != "" {
+			for _, r := range port {
+				if r < '0' || r > '9' {
+					return nil, invalid("invalid port")
+				}
+			}
+		}
+		out = append(out, scheme+"://"+host)
+	}
+	return out, nil
 }
 
 // IsAdminHost reports whether the given HTTP Host belongs to the management origin.

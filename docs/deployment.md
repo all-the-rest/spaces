@@ -147,6 +147,23 @@ Reload Caddy after changing the Caddyfile: `caddy validate --config /etc/caddy/C
 Verify TLS and headers for every hostname: `curl -I https://spaces.all-the.rest/readyz`.
 For the complete operator prompt covering both workspaces, see `docs/handover.md`.
 
+### iframe embedding allowlist (publish origins only)
+
+To allow specific parent sites to embed published pages, add exact HTTPS origins
+(`https://host[:port]`, no wildcards or paths) to `frame_ancestors` on the desired
+workspace object in `$STACK/.env` (`SPACES_WORKSPACES`) and restart the container.
+Empty/absent `frame_ancestors` denies framing (`X-Frame-Options: DENY` and CSP
+`frame-ancestors 'none'`). With a non-empty allowlist, Spaces omits
+`X-Frame-Options` on publish responses only and enforces the list via CSP
+`frame-ancestors`; admin and share sites always deny framing.
+
+The current Caddy `(security_headers)` snippet sets only
+`Strict-Transport-Security`, `X-Content-Type-Options` and `Referrer-Policy`, so it
+does not add `X-Frame-Options` and **no Caddy change is required**. If a custom edge
+snippet adds `X-Frame-Options: DENY`, remove or omit it for publish sites
+(e.g. `header -X-Frame-Options` in those site blocks) so it does not override the
+allowlist; admin and share sites keep `DENY`.
+
 ## Authentik OIDC setup
 
 1. In Authentik: **Applications → Applications → Create** (`spaces`).

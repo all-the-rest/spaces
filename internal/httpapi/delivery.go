@@ -78,7 +78,11 @@ func (s *Server) deliveryHandler(w http.ResponseWriter, r *http.Request, ws conf
 		cacheControl = "private, no-store"
 	}
 
-	setSecurityHeaders(w, profile)
+	var frameAncestors []string
+	if kind == "publish" {
+		frameAncestors = ws.FrameAncestors
+	}
+	setSecurityHeaders(w, profile, frameAncestors)
 	if protected {
 		// Share origin never executes uploaded scripts, preventing cross-share access.
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")

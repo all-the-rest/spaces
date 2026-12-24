@@ -54,7 +54,7 @@ func (s *Server) Handler() http.Handler {
 // hostRouter separates management origins from published/share origins.
 func (s *Server) hostRouter(admin http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setSecurityHeaders(w, "admin")
+		setSecurityHeaders(w, "admin", nil)
 		host := r.Host
 		if s.App.Cfg.IsAdminHost(host) {
 			admin.ServeHTTP(w, r)
@@ -72,26 +72,35 @@ func (s *Server) hostRouter(admin http.Handler) http.Handler {
 	})
 }
 
-func setSecurityHeaders(w http.ResponseWriter, profile string) {
+func setSecurityHeaders(w http.ResponseWriter, profile string, frameAncestors []string) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("X-Frame-Options", "DENY")
+	if len(frameAncestors) == 0 {
+		h.Set("X-Frame-Options", "DENY")
+	} else {
+		// Values are validated exact origins; only the publish allowlist omits X-Frame-Options.
+		h.Del("X-Frame-Options")
+	}
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	frameDirective := "'none'"
+	if len(frameAncestors) > 0 {
+		frameDirective = strings.Join(frameAncestors, " ")
+	}
 	switch profile {
 	case "static":
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors "+frameDirective)
 	case "interactive":
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors "+frameDirective)
 	case "confidential":
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; object-src 'none'; base-uri 'none'; frame-ancestors "+frameDirective)
 		h.Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 		h.Set("Cache-Control", "private, no-store")
 	case "admin":
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors "+frameDirective)
 		h.Set("Cache-Control", "no-store")
 	default: // unknown profile: most restrictive
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors "+frameDirective)
 		h.Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 		h.Set("Cache-Control", "private, no-store")
 	}
