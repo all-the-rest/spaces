@@ -179,5 +179,7 @@ The deploy-agent returns `docker_failed` when `docker compose pull` or
    fail with `curl: (35) tlsv1 alert internal error` even when the container is
    healthy; configure the Caddyfile as in § DNS and TLS.
 
-For the complete handover prompt covering all host-side steps that cannot be
-executed from a developer workstation, see `docs/handover.md`.
+Once the host prerequisites are met, no manual image build or SSH rollout is
+needed: push to `main` (or run `gh workflow run deploy.yml --ref main -f
+image_tag=<published-sha>`) and the GitHub pipeline performs the complete
+OIDC rollout automatically.

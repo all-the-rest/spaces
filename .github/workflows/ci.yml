@@ -148,6 +148,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Validate deploy-agent compose contract
+        # Hidden skill `github-deploy`: prod compose must be build-free and
+        # resolve to the exact public GHCR tag supplied by the deploy-agent.
+        run: |
+          set -euo pipefail
+          ! grep -Eq '^[[:space:]]*build:' deploy/compose.yaml
+          DEPLOY_IMAGE_TAG=ci-contract-check docker compose -f deploy/compose.yaml config --images \
+            | grep -Fx 'ghcr.io/all-the-rest/spaces:ci-contract-check'
+          grep -Fq 'name: webnet' deploy/compose.yaml
+          grep -Fq 'env_file:' deploy/compose.yaml
+          grep -Fq 'DEPLOY_STACK: all-the-rest_spaces' .github/workflows/deploy.yml
       - name: Build image
         run: docker build -t spaces:ci .
       - name: Runtime smoke check (non-root, read-only, /readyz)

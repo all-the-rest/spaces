@@ -170,9 +170,8 @@ available in this execution environment.
    and complete the browser walkthrough (OIDC login, project/files/diff,
    snapshot/history, publish + protected share, keys, assets/GC).
 
-Per user decision, the productive rollout is **left open** outside this
-workstation (only public Docker images and the complete auto-deploy chain were
-to be prepared here). A copy-paste handover prompt for an agent/operator with
-host access is provided in `docs/handover.md`. Issues `#24`, `#26` and `#29`
-track the remaining operator decisions and productive acceptance until
-completed.
+The productive rollout is fully wired through the GitHub pipeline
+(`CI` -> `Release` -> `Deploy` via OIDC, hidden skill `github-deploy`) and
+reaches the host deploy-agent; no manual image build or SSH rollout is required.
+It remains **open** only because of host-side provisioning (Caddy TLS, `.env`,
+`webnet`, allowlist), tracked in issues `#24`, `#26` and `#29`.
