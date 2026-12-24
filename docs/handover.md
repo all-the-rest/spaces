@@ -150,8 +150,10 @@ Finally:
 
 ## Open items on this workstation
 
-- Host provisioning for both workspaces (Caddy TLS/DNS, `.env` + Authentik
-  secrets, `webnet`, `data`, allowlist/mirror) and the productive `Deploy`
-  workflow (`500 {"error":"docker_failed"}` on the last run).
-- Productive 23-step acceptance for both workspaces and the productive browser
-  walkthrough. These are tracked in `#24`, `#26` and `#29`.
+- Host provisioning, productive 23-step acceptance for both workspaces and the
+  production browser walkthrough were completed and recorded in
+  `docs/acceptance-report.md` (v0.1.0; `#24`, `#26`, `#29`).
+- Follow-up fixes for the v0.1.0 observations are resolved in the v0.1.1 bugfix
+  branch/PR (`#33`, `#34`, `#35`, `#36`). After deploying v0.1.1, re-verify the
+  Domains/Stats views in a real browser on both workspaces and remove the
+  v0.1.0-only Caddy/Authentik OIDC compatibility shims.

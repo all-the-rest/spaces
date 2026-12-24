@@ -113,7 +113,7 @@ OpenAPI 3.1 · 23 embedded UI & CSRF-protected REST mutation.
   workspace definitions (`all-the-rest`, `photography`) are visible in the
   banner and `/api/v1/workspaces`. The Domains view itself remained on the
   loading spinner in the observed run (see §8).
-- **Open browser observation (documented, not resolved here — see §8):** on the
+- **Browser observation (fixed in v0.1.1, see §8):** on the
   fresh production database, switching to `Workspace Photography` and opening
   **Domains** left the main pane at `Lade Verwaltung…` with a three-dot spinner
   and console error `TypeError: Cannot read properties of null (reading 'filter')`
@@ -178,7 +178,9 @@ to Authentik's `/application/o/authorize/`, `/application/o/token/` and
 `/application/o/spaces/jwks/`; an Authentik `openid` scope mapping normalizes
 the `iss` claim to the slashless issuer string expected by v0.1.0. Scopes
 `openid`, `profile`, `email` are mapped so `email` reaches ID-token claims for
-admin bootstrapping.
+admin bootstrapping. **Fixed in v0.1.1:** standard OIDC discovery and
+trailing-slash `iss` tolerance make these shims unnecessary; they can be removed
+from the host Caddy/Authentik configuration once v0.1.1 is deployed.
 
 ### Backup / restore / dedup
 
@@ -204,15 +206,19 @@ content-addressed deduplication and step 21 safe garbage collection.
 - `deploy/compose.yaml` publishes `127.0.0.1:8080` on the host and additionally
   exposes the `spaces` alias on `webnet` so the containerized Caddy can reach
   it. Host-local Caddy installations can use `reverse_proxy 127.0.0.1:8080`.
-- The Authentik issuer/path compatibility rewrites are specific to v0.1.0's OIDC
-  client implementation; a future release should use standard OIDC discovery.
-- No unresolved operator blockers remain; issues `#24`, `#26` and `#29` are
+- The Authentik issuer/path compatibility rewrites were specific to v0.1.0's OIDC
+  client implementation; **fixed in v0.1.1** via standard OIDC discovery
+  (issues `#35`, `#33`, `#34`, `#36` are resolved in the v0.1.1 bugfix branch/PR).
+- No unresolved operator blockers remain; issues `#24`, `#26` and `#29` were
   closed by this commit's `Closes` trailers upon merge to `main`.
 
-## 8. Open observations for follow-up (no GitHub tickets; another agent/workstation)
+## 8. Follow-up observations (resolved in v0.1.1 bugfix branch/PR)
 
-These are recorded here only — **not fixed further in this session** and **not
-tracked as GitHub issues** — so they can be inspected on another PC:
+These observations from the v0.1.0 acceptance are now tracked as GitHub issues
+`#33`, `#34` and `#35` and **fixed in v0.1.1** (code + regression tests; browser
+re-verification against production after the v0.1.1 rollout is still pending —
+no v0.1.1 production deploy result is claimed here). The original evidence is
+retained below:
 
 1. **Domains view shows `Lade Verwaltung…` (three dots) and appears stuck.**
    - Steps observed: OIDC login at `https://spaces.all-the.rest`, switch
@@ -225,19 +231,30 @@ tracked as GitHub issues** — so they can be inspected on another PC:
      `GET /api/v1/projects` all 200. At the time `/api/v1/projects` returned
      literal `null` (empty DB).
    - Already merged before this note: PR #31 makes `ListProjects` return `[]`
-     instead of `null` with `TestEmptyProjectsListReturnsJSONArray`. **Please
-     re-check the Domains/Stats views in a real browser after PR #31 is live**;
-     if the spinner persists with `[]`, inspect `frontend/src/App.svelte`
-     (`booting`/`refresh()`/`parseHash()`), `frontend/src/lib/views/DomainsView.svelte`
-     and `frontend/src/lib/api.ts`.
+     instead of `null` with `TestEmptyProjectsListReturnsJSONArray`.
+   - **Fixed in v0.1.1 (`#33`):** `getList<T>` in `frontend/src/lib/api.ts`
+     normalizes `null`/empty list responses to `[]` for all array endpoints
+     without masking HTTP errors; `App.svelte`, `DomainsView.svelte` and
+     `StatsView.svelte` guard against unexpected `null` array props; Vitest
+     regression tests cover `null`, `[]`, non-empty arrays and `ApiError`.
+     Browser re-verification against production after the v0.1.1 rollout remains
+     a deployment-follow-up step.
 2. **Similar nil-slice → `null` responses in other list endpoints** (flagged by
    code review, not exercised yet in the browser): `ListWorkspaces`,
    `ProjectGroups`, `ListFiles`, `ListDeployments`, `ListShares`, `ListAssets`,
    `ListAssetVersions`, `ListAPIKeys`, `ListSnapshots` in `internal/core/`.
-   Consider a shared JSON slice-normalization guard in a future change.
+   - **Fixed in v0.1.1 (`#34`):** all core list functions initialize non-nil
+     result slices; a central guard in `writeJSON` (and MCP list envelopes)
+     replaces top-level nil slices with typed empty slices; HTTP-level and MCP
+     regression tests assert `[]` on an empty DB.
 3. **v0.1.0 OIDC compatibility shims on the host:** the Caddy rewrites
    `/application/o/spaces/{authorize,token,jwks}` and the Authentik `openid`
    scope mapping for the slashless `iss` compensate for v0.1.0 not using OIDC
-   discovery. A future release should read `authorization_endpoint`,
-   `token_endpoint` and `jwks_uri` from `.well-known/openid-configuration` and
-   accept trailing slashes in `iss`.
+   discovery.
+   - **Fixed in v0.1.1 (`#35`):** OIDC discovery at
+     `/.well-known/openid-configuration` with a 5-minute in-memory cache,
+     5-second HTTP timeout and 1 MiB response limit; `authorization_endpoint`,
+     `token_endpoint` and `jwks_uri` are read from discovery and bound to the
+     configured issuer's scheme+host; `iss` tolerates trailing slashes and user
+     subjects use the canonical discovered issuer (`<issuer>|<sub>`). Host shims
+     can be removed after deploying v0.1.1.

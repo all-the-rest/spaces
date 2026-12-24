@@ -151,7 +151,7 @@ func (s *Server) requireCSRF(r *http.Request, p core.Principal) error {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(core.NormalizeListEnvelope(v))
 }
 
 func writeErr(w http.ResponseWriter, err error) {

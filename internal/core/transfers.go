@@ -153,7 +153,7 @@ func (a *App) GetMissingBlobs(p Principal, projectID string, manifest Manifest) 
 	if err != nil {
 		return nil, err
 	}
-	var out []MissingBlob
+	out := []MissingBlob{}
 	for _, e := range manifest {
 		if old, ok := current.Find(e.Path); ok && old.SHA256 == e.SHA256 {
 			continue

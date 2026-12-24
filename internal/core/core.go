@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -187,6 +188,8 @@ type App struct {
 	Cfg           config.Config
 	wakeMu        sync.Mutex
 	gcMu          sync.Mutex // serializes GC against blob-referencing commits
+	oidcMu        sync.Mutex
+	oidcCache     *oidcCacheEntry
 	wakeScheduler func()
 }
 
@@ -277,6 +280,39 @@ func HashToken(s string) string { return SHA256Hex(s) }
 func MarshalJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// NonNilSlice replaces a top-level nil slice with a typed empty slice so JSON
+// encoders emit [] instead of null. Other values are returned unchanged.
+func NonNilSlice(v any) any {
+	if v == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Slice && rv.IsNil() {
+		return reflect.MakeSlice(rv.Type(), 0, 0).Interface()
+	}
+	return v
+}
+
+// NormalizeListEnvelope substitutes typed empty slices for nil slice values in a
+// map[string]any response envelope (used by MCP tools). Struct fields are left
+// untouched so optional null fields keep their meaning.
+func NormalizeListEnvelope(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return NonNilSlice(v)
+	}
+	for k, val := range m {
+		if val == nil {
+			continue
+		}
+		rv := reflect.ValueOf(val)
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			m[k] = reflect.MakeSlice(rv.Type(), 0, 0).Interface()
+		}
+	}
+	return m
 }
 
 func NormalizePath(p string) (string, error) {

@@ -17,8 +17,8 @@ exactly that tag**, OIDC from `workflow_dispatch` only (the deploy-agent forbids
    Playwright gates.
 2. Only after `CI gate (push)` is green on an exact commit,
    `.github/workflows/release.yml` builds `Dockerfile` and publishes
-   `ghcr.io/all-the-rest/spaces:<40-char-sha>` (plus `v0.1.0` / `latest` for
-   `v*` tags and published releases).
+   `ghcr.io/all-the-rest/spaces:<40-char-sha>` (plus `<version>` / `latest` for
+   any valid `vMAJOR.MINOR.PATCH` tag or published release).
 3. `release.yml` checks that `main` has not advanced and dispatches
    `.github/workflows/deploy.yml` via `workflow_dispatch` with `image_tag=<sha>`.
    `deploy.yml` mints an OIDC token (`audience=deploy-vps`) and POSTs
@@ -165,7 +165,17 @@ SPACES_OIDC_REDIRECT_URL=https://spaces.all-the.rest/auth/oidc/callback
 SPACES_ADMIN_BOOTSTRAP_EMAIL=<first-admin@example.com>
 ```
 
-The issuer URL must expose `/authorize` and `/jwks` relative to its path.
+Spaces uses standard OIDC discovery: it reads
+`<SPACES_OIDC_ISSUER>/.well-known/openid-configuration` (trailing slashes are
+tolerated) and takes `authorization_endpoint`, `token_endpoint` and `jwks_uri`
+from that document. No hardcoded `/authorize`, `/token` or `/jwks` path is
+required, so platform-native Authentik endpoints and an `iss` claim with a
+trailing slash work out of the box — no Caddy rewrites or `iss` scope-mapping
+shims are needed. Discovery metadata is cached in memory for 5 minutes;
+discovered endpoints must share the configured issuer's scheme and host, and
+the ID token's `iss` must still match the configured issuer (modulo a trailing
+slash). User subjects use the canonical discovered issuer (`<issuer>|<sub>`).
+
 OIDC is enabled iff `SPACES_OIDC_ISSUER` is set; omit all four `SPACES_OIDC_*`
 values to keep OIDC disabled (only intended for isolated local development).
 `SPACES_DEV` must remain `false` in production.

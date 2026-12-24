@@ -90,7 +90,7 @@ func (a *App) ListAPIKeys(p Principal) ([]APIKey, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []APIKey
+	out := []APIKey{}
 	for rows.Next() {
 		var k APIKey
 		var scopes string
@@ -209,9 +209,13 @@ func (a *App) BeginOIDC() (OIDCFlow, string, error) {
 	if !a.OIDCEnabled() {
 		return OIDCFlow{}, "", fmt.Errorf("%w: OIDC not configured", ErrInvalid)
 	}
+	meta, err := a.oidcDiscovery()
+	if err != nil {
+		return OIDCFlow{}, "", err
+	}
 	flow := OIDCFlow{State: NewToken(), Nonce: NewToken(), Verifier: NewToken()}
 	challenge := pkceChallenge(flow.Verifier)
-	_, err := a.DB.Exec(`INSERT INTO oidc_flows(state_hash,nonce,verifier,expires_at) VALUES(?,?,?,?)`,
+	_, err = a.DB.Exec(`INSERT INTO oidc_flows(state_hash,nonce,verifier,expires_at) VALUES(?,?,?,?)`,
 		HashToken(flow.State), flow.Nonce, flow.Verifier, FormatTime(timeNow().Add(10*time.Minute)))
 	if err != nil {
 		return OIDCFlow{}, "", err
@@ -225,7 +229,11 @@ func (a *App) BeginOIDC() (OIDCFlow, string, error) {
 	q.Set("nonce", flow.Nonce)
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
-	return flow, strings.TrimRight(a.Cfg.OIDCIssuer, "/") + "/authorize?" + q.Encode(), nil
+	sep := "?"
+	if strings.Contains(meta.AuthorizationEndpoint, "?") {
+		sep = "&"
+	}
+	return flow, meta.AuthorizationEndpoint + sep + q.Encode(), nil
 }
 
 func pkceChallenge(verifier string) string {
@@ -251,7 +259,10 @@ func (a *App) CompleteOIDC(code, state string) (Session, error) {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return Session{}, ErrForbidden
 	}
-	issuer := strings.TrimRight(a.Cfg.OIDCIssuer, "/")
+	meta, err := a.oidcDiscovery()
+	if err != nil {
+		return Session{}, err
+	}
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
@@ -259,7 +270,7 @@ func (a *App) CompleteOIDC(code, state string) (Session, error) {
 	form.Set("client_id", a.Cfg.OIDCClientID)
 	form.Set("client_secret", a.Cfg.OIDCClientSecret)
 	form.Set("code_verifier", verifier)
-	resp, err := http.PostForm(issuer+"/token", form)
+	resp, err := oidcHTTPClient().PostForm(meta.TokenEndpoint, form)
 	if err != nil {
 		return Session{}, err
 	}
@@ -270,10 +281,10 @@ func (a *App) CompleteOIDC(code, state string) (Session, error) {
 	var tr struct {
 		IDToken string `json:"id_token"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tr); err != nil || tr.IDToken == "" {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, oidcMaxBodyBytes)).Decode(&tr); err != nil || tr.IDToken == "" {
 		return Session{}, ErrForbidden
 	}
-	claims, err := a.verifyIDToken(tr.IDToken, nonce)
+	claims, err := a.verifyIDToken(tr.IDToken, nonce, meta.JWKSURI)
 	if err != nil {
 		return Session{}, err
 	}
@@ -283,7 +294,7 @@ func (a *App) CompleteOIDC(code, state string) (Session, error) {
 	}
 	email, _ := claims["email"].(string)
 	name, _ := claims["name"].(string)
-	subject := issuer + "|" + sub
+	subject := meta.Issuer + "|" + sub
 	isAdmin := 0
 	if a.Cfg.BootstrapAdminEmail != "" && strings.EqualFold(email, a.Cfg.BootstrapAdminEmail) {
 		isAdmin = 1
@@ -303,7 +314,7 @@ func (a *App) CompleteOIDC(code, state string) (Session, error) {
 	return a.StartSession(userID)
 }
 
-func (a *App) verifyIDToken(token, wantNonce string) (map[string]any, error) {
+func (a *App) verifyIDToken(token, wantNonce, jwksURI string) (map[string]any, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, ErrForbidden
@@ -327,7 +338,8 @@ func (a *App) verifyIDToken(token, wantNonce string) (map[string]any, error) {
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
 		return nil, ErrForbidden
 	}
-	if iss, _ := claims["iss"].(string); iss != strings.TrimRight(a.Cfg.OIDCIssuer, "/") {
+	// Trailing slashes in iss are tolerated without loosening the issuer binding.
+	if iss, _ := claims["iss"].(string); strings.TrimRight(iss, "/") != strings.TrimRight(a.Cfg.OIDCIssuer, "/") {
 		return nil, ErrForbidden
 	}
 	switch aud := claims["aud"].(type) {
@@ -355,7 +367,7 @@ func (a *App) verifyIDToken(token, wantNonce string) (map[string]any, error) {
 	if exp == 0 || timeNow().After(time.Unix(int64(exp), 0).Add(60*time.Second)) {
 		return nil, ErrForbidden
 	}
-	key, err := a.jwksKey(a.Cfg.OIDCIssuer, head.Kid)
+	key, err := a.jwksKey(jwksURI, head.Kid)
 	if err != nil {
 		return nil, err
 	}
@@ -370,10 +382,11 @@ func (a *App) verifyIDToken(token, wantNonce string) (map[string]any, error) {
 	return claims, nil
 }
 
-func (a *App) jwksKey(issuer, kid string) (*rsa.PublicKey, error) {
-	u := strings.TrimRight(issuer, "/") + "/jwks"
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(u)
+func (a *App) jwksKey(jwksURI, kid string) (*rsa.PublicKey, error) {
+	if !sameOIDCOrigin(a.Cfg.OIDCIssuer, jwksURI) {
+		return nil, ErrForbidden
+	}
+	resp, err := oidcHTTPClient().Get(jwksURI)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +402,7 @@ func (a *App) jwksKey(issuer, kid string) (*rsa.PublicKey, error) {
 			E   string `json:"e"`
 		} `json:"keys"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&jwks); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, oidcMaxBodyBytes)).Decode(&jwks); err != nil {
 		return nil, ErrForbidden
 	}
 	for _, k := range jwks.Keys {

@@ -82,7 +82,7 @@ func (a *App) ReadFileRange(p Principal, projectID, path string, from, to int) (
 		to = len(lines)
 	}
 	if from > to {
-		return e, len(lines), nil, nil
+		return e, len(lines), []string{}, nil
 	}
 	return e, len(lines), lines[from-1 : to], nil
 }

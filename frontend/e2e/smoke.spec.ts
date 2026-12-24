@@ -189,3 +189,22 @@ test('@regression shares and section navigation', { tag: ['@regression'] }, asyn
   await expect(page.getByRole('heading', { name: 'Domain-Konfiguration' })).toBeVisible();
   await expect(page.getByText('publish.reisinger.pictures').first()).toBeVisible();
 });
+
+test('@regression null list responses do not break Domains/Stats views', { tag: ['@regression'] }, async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  await mockApi(page);
+  // Reproduce the v0.1.0 backend returning literal null for an empty project list.
+  for (const pattern of ['**/api/v1/projects?*', '**/api/v1/projects']) {
+    await page.route(pattern, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: 'null' })
+    );
+  }
+  await page.goto('/#/domains');
+  await expect(page.getByRole('heading', { name: 'Domain-Konfiguration' })).toBeVisible();
+  await expect(page.getByText('Keine aktiven Veröffentlichungen.')).toBeVisible();
+
+  await page.getByRole('navigation', { name: 'Hauptnavigation' }).getByRole('button', { name: 'Statistik' }).click();
+  await expect(page.getByText('Keine Projekte sichtbar.')).toBeVisible();
+  expect(errors).toEqual([]);
+});

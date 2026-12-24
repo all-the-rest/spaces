@@ -100,7 +100,7 @@ func (a *App) ListWorkspaces(p Principal) ([]Workspace, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Workspace
+	out := []Workspace{}
 	for rows.Next() {
 		var w Workspace
 		if err := rows.Scan(&w.ID, &w.Name, &w.BaseDomain, &w.PublishHost, &w.ShareHost, &w.ClassificationPolicy, &w.SecurityProfile, &w.CreatedAt); err != nil {
@@ -395,7 +395,7 @@ func (a *App) ListFiles(p Principal, projectID string) (Manifest, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var m Manifest
+	m := Manifest{}
 	for rows.Next() {
 		var e FileEntry
 		if err := rows.Scan(&e.Path, &e.SHA256, &e.Size, &e.MIME); err != nil {
@@ -650,7 +650,7 @@ func (a *App) ProjectGroups(p Principal, workspaceID string) ([]GroupInfo, error
 		return nil, err
 	}
 	defer rows.Close()
-	var out []GroupInfo
+	out := []GroupInfo{}
 	for rows.Next() {
 		var g GroupInfo
 		if err := rows.Scan(&g.ID, &g.Name); err != nil {

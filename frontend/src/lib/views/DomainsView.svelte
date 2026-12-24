@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { asArray } from '../api';
   import { classificationLabel, profileLabel } from '../format';
   import type { Project, Workspace } from '../types';
 
@@ -7,6 +8,10 @@
     workspace,
     projects
   }: { workspaces: Workspace[]; workspace: Workspace | undefined; projects: Project[] } = $props();
+
+  const workspaceList = $derived(asArray(workspaces));
+  const projectList = $derived(asArray(projects));
+  const publishedProjects = $derived(projectList.filter((p) => p.publish_url));
 
   const policyLabel = (value: string): string =>
     ({ permissive: 'Freigegeben', confirm: 'Bestätigung erforderlich', restrictive: 'Eingeschränkt' })[value] ?? value;
@@ -49,7 +54,7 @@
         <tr><th>Workspace</th><th>Basis-Domain</th><th>Publish</th><th>Share</th><th>Profil</th></tr>
       </thead>
       <tbody>
-        {#each workspaces as ws (ws.id)}
+        {#each workspaceList as ws (ws.id)}
           <tr>
             <td><strong>{ws.name}</strong><div class="muted small">{classificationLabel(ws.classification_policy)}</div></td>
             <td class="mono small">{ws.base_domain}</td>
@@ -65,11 +70,11 @@
 
 <div class="card">
   <h2>Veröffentlichte Projekte</h2>
-  {#if projects.filter((p) => p.publish_url).length === 0}
+  {#if publishedProjects.length === 0}
     <p class="muted small">Keine aktiven Veröffentlichungen.</p>
   {:else}
     <div class="list">
-      {#each projects.filter((p) => p.publish_url) as p (p.id)}
+      {#each publishedProjects as p (p.id)}
         <div class="list-item">
           <div class="title">
             <span>{p.title || p.slug}</span>

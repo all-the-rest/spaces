@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from '../api';
+  import { api, asArray } from '../api';
   import { errorMessage, formatBytes } from '../format';
   import type { Notify, Project, StorageStats } from '../types';
 
@@ -40,7 +40,7 @@
   }
 
   const projectRows = $derived(
-    projects.map((p) => ({
+    asArray(projects).map((p) => ({
       project: p,
       logical: stats?.per_project_bytes[p.id] ?? 0,
       history: stats?.history_per_project_bytes[p.id] ?? 0

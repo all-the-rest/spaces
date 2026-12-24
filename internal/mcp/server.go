@@ -82,7 +82,7 @@ func Handler(app *core.App, auth func(*http.Request) (core.Principal, error)) ht
 						}
 					}
 					out, err := spec.Call(ctx, p, args, meta)
-					return nil, out, err
+					return nil, core.NormalizeListEnvelope(out), err
 				})
 		}
 		return server

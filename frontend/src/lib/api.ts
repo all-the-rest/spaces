@@ -106,6 +106,24 @@ export async function request<T>(
 }
 
 const get = <T>(path: string) => request<T>('GET', path);
+
+// Defensive guard for array props/state that may receive unexpected null from an API.
+export function asArray<T>(value: T[] | null | undefined): T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+// Array-returning GET endpoints must degrade safely on null/empty JSON bodies
+// (e.g. an older backend returning literal null), without masking HTTP errors
+// or silently converting non-array object responses into empty lists.
+export async function getList<T>(path: string): Promise<T[]> {
+  const value = await request<T[] | null | undefined>('GET', path);
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new ApiError(200, 'invalid_response', 'Expected a JSON array response');
+  }
+  return value;
+}
+
 const post = <T>(path: string, body?: unknown) => request<T>('POST', path, body);
 const patch = <T>(path: string, body?: unknown) => request<T>('PATCH', path, body);
 const put = <T>(path: string, body?: unknown) => request<T>('PUT', path, body);
@@ -199,10 +217,10 @@ export const api = {
   authMe: () => get<AuthMe>('/auth/me'),
   logout: () => post<{ ok: boolean }>('/auth/logout'),
 
-  workspaces: () => get<Workspace[]>('/api/v1/workspaces'),
+  workspaces: () => getList<Workspace>('/api/v1/workspaces'),
   workspace: (id: string) => get<Workspace>(`/api/v1/workspaces/${encodeURIComponent(id)}`),
   groups: (workspaceID: string) =>
-    get<GroupInfo[]>(`/api/v1/workspaces/${encodeURIComponent(workspaceID)}/groups`),
+    getList<GroupInfo>(`/api/v1/workspaces/${encodeURIComponent(workspaceID)}/groups`),
   createGroup: (workspaceID: string, name: string) =>
     post<{ id: string }>(`/api/v1/workspaces/${encodeURIComponent(workspaceID)}/groups`, { name }),
 
@@ -211,7 +229,7 @@ export const api = {
     if (workspace) params.set('workspace', workspace);
     if (q) params.set('q', q);
     const qs = params.toString();
-    return get<Project[]>(`/api/v1/projects${qs ? `?${qs}` : ''}`);
+    return getList<Project>(`/api/v1/projects${qs ? `?${qs}` : ''}`);
   },
   createProject: (body: CreateProjectBody) => post<Project>('/api/v1/projects', body),
   project: (id: string) => get<Project>(`/api/v1/projects/${encodeURIComponent(id)}`),
@@ -226,7 +244,7 @@ export const api = {
   copyProject: (id: string, workspaceID: string, slug: string) =>
     post<Project>(`/api/v1/projects/${encodeURIComponent(id)}/copy`, { workspace_id: workspaceID, slug }),
 
-  files: (id: string) => get<Manifest>(`/api/v1/projects/${encodeURIComponent(id)}/files`),
+  files: (id: string) => getList<FileEntry>(`/api/v1/projects/${encodeURIComponent(id)}/files`),
   fileContent: async (id: string, path: string): Promise<string> => {
     const qs = new URLSearchParams({ path });
     const res = await fetch(`/api/v1/projects/${encodeURIComponent(id)}/files/content?${qs}`, {
@@ -256,7 +274,7 @@ export const api = {
     ),
 
   snapshots: (id: string) =>
-    get<Snapshot[]>(`/api/v1/projects/${encodeURIComponent(id)}/snapshots`),
+    getList<Snapshot>(`/api/v1/projects/${encodeURIComponent(id)}/snapshots`),
   createSnapshot: (id: string, body: CreateSnapshotBody) =>
     post<{ snapshot: Snapshot; created: boolean }>(
       `/api/v1/projects/${encodeURIComponent(id)}/snapshots`,
@@ -285,11 +303,11 @@ export const api = {
   preview: (id: string) =>
     post<PreviewShare>(`/api/v1/projects/${encodeURIComponent(id)}/preview`),
   deployments: (id: string) =>
-    get<Deployment[]>(`/api/v1/projects/${encodeURIComponent(id)}/deployments`),
+    getList<Deployment>(`/api/v1/projects/${encodeURIComponent(id)}/deployments`),
   rollback: (deploymentID: string) =>
     post<Deployment>(`/api/v1/deployments/${encodeURIComponent(deploymentID)}/rollback`),
 
-  shares: (id: string) => get<Share[]>(`/api/v1/projects/${encodeURIComponent(id)}/shares`),
+  shares: (id: string) => getList<Share>(`/api/v1/projects/${encodeURIComponent(id)}/shares`),
   createShare: (body: ShareOptions) => post<Share>('/api/v1/shares', body),
   updateShare: (id: string, body: UpdateShareBody) =>
     patch<Share>(`/api/v1/shares/${encodeURIComponent(id)}`, body),
@@ -302,13 +320,13 @@ export const api = {
     if (q) params.set('q', q);
     if (tag) params.set('tag', tag);
     const qs = params.toString();
-    return get<Asset[]>(`/api/v1/assets${qs ? `?${qs}` : ''}`);
+    return getList<Asset>(`/api/v1/assets${qs ? `?${qs}` : ''}`);
   },
   asset: (id: string) => get<Asset>(`/api/v1/assets/${encodeURIComponent(id)}`),
   createAsset: (body: CreateAssetBody) =>
     post<{ asset: Asset; version: AssetVersion }>('/api/v1/assets', body),
   assetVersions: (id: string) =>
-    get<AssetVersion[]>(`/api/v1/assets/${encodeURIComponent(id)}/versions`),
+    getList<AssetVersion>(`/api/v1/assets/${encodeURIComponent(id)}/versions`),
   createAssetVersion: (id: string, files: FileInput[]) =>
     post<AssetVersion>(`/api/v1/assets/${encodeURIComponent(id)}/versions`, { files }),
   attachAsset: (projectID: string, body: AttachAssetBody) =>
@@ -329,7 +347,7 @@ export const api = {
     post<{ revision: number }>('/api/v1/transfers/complete', { session_id: sessionID }),
   importFiles: (body: ImportBody) => post<{ revision: number }>('/api/v1/transfers/import', body),
 
-  keys: () => get<APIKey[]>('/api/v1/keys'),
+  keys: () => getList<APIKey>('/api/v1/keys'),
   createKey: (body: CreateKeyBody) => post<APIKey>('/api/v1/keys', body),
   revokeKey: (id: string) => del<{ revoked: boolean }>(`/api/v1/keys/${encodeURIComponent(id)}`),
   setupLink: () => post<{ setup_token: string; redeem_endpoint: string }>('/api/v1/setup-link')

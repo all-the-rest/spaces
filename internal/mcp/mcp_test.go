@@ -148,6 +148,110 @@ func TestMCPVerticalWorkflow(t *testing.T) {
 	}
 }
 
+func TestMCPEmptyListsReturnJSONArrays(t *testing.T) {
+	cfg, _ := config.Load()
+	cfg.DataDir = t.TempDir()
+	cfg.Dev = true
+	cfg.InactivityInterval = time.Minute
+	app, err := core.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if _, err := app.DB.Exec(`INSERT INTO users(id,subject,email,display_name,is_admin,created_at) VALUES('usr_admin','test:admin','admin@example.test','Admin',1,'2026-01-01T00:00:00.000000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	key, err := app.CreateAPIKey(core.Principal{UserID: "usr_admin", IsAdmin: true, Scopes: map[string]bool{"admin": true}}, "usr_admin", "test", core.AllScopes(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := func(r *http.Request) (core.Principal, error) {
+		return app.AuthenticateAPIKey(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	}
+	srv := &httpapi.Server{App: app, MCP: mcp.Handler(app, auth)}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "spaces-test", Version: "0.1"}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cs, err := client.Connect(ctx, &mcpsdk.StreamableClientTransport{
+		Endpoint: ts.URL + "/mcp", DisableStandaloneSSE: true,
+		HTTPClient: &http.Client{Transport: bearerTransport{token: key.Key}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer cs.Close()
+
+	type listCase struct {
+		tool string
+		args map[string]any
+		key  string
+	}
+	runCases := func(cases []listCase) {
+		t.Helper()
+		for _, tc := range cases {
+			res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: tc.tool, Arguments: tc.args})
+			if err != nil || res.IsError {
+				t.Fatalf("call %s: %v (isError=%v)", tc.tool, err, res.IsError)
+			}
+			b, _ := json.Marshal(res.StructuredContent)
+			assertMCPArrayField(t, tc.tool, string(b), tc.key)
+		}
+	}
+	// Global list tools on a fresh DB; workspaces are seeded by config.
+	runCases([]listCase{
+		{"list_workspaces", map[string]any{}, "workspaces"},
+		{"list_projects", map[string]any{}, "projects"},
+		{"search_projects", map[string]any{"query": "no-such-project"}, "projects"},
+		{"list_assets", map[string]any{}, "assets"},
+		{"search_assets", map[string]any{"query": "no-such-asset"}, "assets"},
+	})
+	// Project-scoped tools require an existing project (but no children).
+	resp, err := http.DefaultClient.Do(func() *http.Request {
+		r, _ := http.NewRequest("POST", ts.URL+"/api/v1/projects", strings.NewReader(`{"workspace_id":"all-the-rest","slug":"empty","title":"Empty","classification":"GREEN"}`))
+		r.Host = "spaces.all-the.rest"
+		r.Header.Set("Authorization", "Bearer "+key.Key)
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pr core.Project
+	if err := json.NewDecoder(resp.Body).Decode(&pr); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	runCases([]listCase{
+		{"list_files", map[string]any{"project_id": pr.ID}, "files"},
+		{"list_snapshots", map[string]any{"project_id": pr.ID}, "snapshots"},
+		{"list_deployments", map[string]any{"project_id": pr.ID}, "deployments"},
+		{"list_shares", map[string]any{"project_id": pr.ID}, "shares"},
+		{"get_missing_blobs", map[string]any{"project_id": pr.ID, "manifest": []any{}}, "missing"},
+	})
+}
+
+func assertMCPArrayField(t *testing.T, tool, body, key string) {
+	t.Helper()
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		t.Fatalf("%s: invalid structured content %s: %v", tool, body, err)
+	}
+	raw, ok := env[key]
+	if !ok {
+		t.Fatalf("%s: missing %s in %s", tool, key, body)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+		t.Fatalf("%s: expected %s as JSON array, got %s (err=%v)", tool, key, body, err)
+	}
+	if key != "workspaces" && strings.TrimSpace(string(raw)) != "[]" {
+		t.Fatalf("%s: expected %s:[], got %s", tool, key, body)
+	}
+}
+
 func containsStr(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {

@@ -45,7 +45,7 @@ func (a *App) ListAssets(p Principal, workspaceID, query, tag string) ([]Asset, 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Asset
+	out := []Asset{}
 	for rows.Next() {
 		var ast Asset
 		var tagsJSON string
@@ -106,6 +106,9 @@ func (a *App) CreateAsset(p Principal, workspaceID, name, description string, ta
 	}
 	if shared && classification == "RED" {
 		return Asset{}, AssetVersion{}, ErrClassified
+	}
+	if tags == nil {
+		tags = []string{}
 	}
 	ast := Asset{
 		ID: NewID("ast_"), WorkspaceID: workspaceID, Name: name, Description: description,
@@ -188,7 +191,7 @@ func (a *App) ListAssetVersions(p Principal, assetID string) ([]AssetVersion, er
 		return nil, err
 	}
 	defer rows.Close()
-	var out []AssetVersion
+	out := []AssetVersion{}
 	for rows.Next() {
 		var v AssetVersion
 		var mj string
@@ -267,7 +270,7 @@ func (a *App) AssetUsages(p Principal, assetID string) ([]string, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	out := []string{}
 	for rows.Next() {
 		var id string
 		if rows.Scan(&id) == nil {

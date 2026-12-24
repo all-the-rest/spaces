@@ -72,7 +72,7 @@ func (a *App) ValidateProject(p Principal, projectID string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var issues []string
+	issues := []string{}
 	if len(manifest) == 0 {
 		issues = append(issues, "project has no files")
 	}
@@ -195,7 +195,7 @@ func (a *App) ListDeployments(p Principal, projectID string) ([]Deployment, erro
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Deployment
+	out := []Deployment{}
 	for rows.Next() {
 		d, err := scanDeployment(rows)
 		if err != nil {
@@ -367,7 +367,7 @@ func (a *App) ListShares(p Principal, projectID string) ([]Share, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Share
+	out := []Share{}
 	for rows.Next() {
 		s, err := scanShare(rows)
 		if err != nil {

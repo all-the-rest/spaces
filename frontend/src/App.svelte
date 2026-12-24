@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, setCsrfToken } from './lib/api';
+  import { api, ApiError, asArray, setCsrfToken } from './lib/api';
   import { errorMessage } from './lib/format';
   import type { AuthMe, NoticeKind, Notify, Project, Workspace } from './lib/types';
   import ProjectsView from './lib/views/ProjectsView.svelte';
@@ -68,7 +68,7 @@
 
   async function refresh() {
     try {
-      allProjects = await api.projects('', '');
+      allProjects = asArray(await api.projects('', ''));
     } catch (err) {
       notify(errorMessage(err), 'error');
     }
@@ -94,7 +94,7 @@
         setCsrfToken(me.csrf_token);
         oidcEnabled = me.oidc_enabled;
         auth = me;
-        const ws = await api.workspaces();
+        const ws = asArray(await api.workspaces());
         workspaces = ws;
         let saved = '';
         try {

@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   api,
   ApiError,
+  asArray,
   buildHeaders,
+  getList,
   encodeUtf8,
   getCsrfToken,
   parseErrorBody,
@@ -86,6 +88,71 @@ describe('api client', () => {
       status: 403,
       code: 'forbidden'
     });
+  });
+
+  it('normalizes null and empty list responses to [] without hiding HTTP errors', async () => {
+    const listEndpoints: Array<() => Promise<unknown[]>> = [
+      () => api.workspaces(),
+      () => api.groups('all-the-rest'),
+      () => api.projects('', ''),
+      () => api.files('prj_1'),
+      () => api.snapshots('prj_1'),
+      () => api.deployments('prj_1'),
+      () => api.shares('prj_1'),
+      () => api.assets('', '', ''),
+      () => api.assetVersions('ast_1'),
+      () => api.keys()
+    ];
+
+    // Literal null body (v0.1.0 backend bug) must become [] for every list endpoint.
+    for (const call of listEndpoints) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => 'null'
+      }));
+      expect(await call()).toEqual([]);
+    }
+
+    // Empty body and [] body also yield [].
+    for (const body of ['', '[]']) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => body }));
+      expect(await getList<{ id: string }>('/api/v1/projects')).toEqual([]);
+    }
+
+    // Non-empty arrays are preserved with their typed items intact.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify([{ id: 'prj_1' }, { id: 'prj_2' }])
+    }));
+    expect(await api.projects('', '')).toEqual([{ id: 'prj_1' }, { id: 'prj_2' }]);
+
+    // Object responses are not silently converted into [].
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ error: { code: 'forbidden', message: 'forbidden' } })
+    }));
+    await expect(getList('/api/v1/projects')).rejects.toMatchObject({
+      status: 200,
+      code: 'invalid_response'
+    });
+
+    // HTTP errors still throw ApiError with the server's status/code.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      text: async () => JSON.stringify({ error: { code: 'forbidden', message: 'denied' } })
+    }));
+    await expect(api.projects('', '')).rejects.toBeInstanceOf(ApiError);
+    await expect(api.projects('', '')).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+  });
+
+  it('guards unexpected null array props with asArray', () => {
+    expect(asArray<string>(null)).toEqual([]);
+    expect(asArray<string>(undefined)).toEqual([]);
+    expect(asArray<string>(['a'])).toEqual(['a']);
   });
 
   it('encodes UTF-8 text to base64', () => {

@@ -146,7 +146,7 @@ func (a *App) ListSnapshots(p Principal, projectID string, limit, offset int) ([
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Snapshot
+	out := []Snapshot{}
 	for rows.Next() {
 		s, err := scanSnapshot(rows)
 		if err != nil {
@@ -182,7 +182,7 @@ func manifestChanges(before, after Manifest) []PreviewChange {
 	for _, e := range after {
 		am[e.Path] = e
 	}
-	var out []PreviewChange
+	out := []PreviewChange{}
 	for path, e := range am {
 		b, ok := bm[path]
 		op := "create"
