@@ -83,8 +83,8 @@ import sys
 env_file, key, mode, target = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 value = os.environ["PATCH_VALUE"]
 
-DNS_ORIGIN = re.compile(r"https://([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(:[0-9]+)?")
-IPV6_ORIGIN = re.compile(r"https://\[([0-9A-Fa-f:]+)\](:[0-9]+)?")
+DNS_ORIGIN = re.compile(r"https://([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+(:[0-9]+)?", re.IGNORECASE)
+IPV6_ORIGIN = re.compile(r"https://\[([0-9A-Fa-f:.]+)\](:[0-9]+)?", re.IGNORECASE)
 ADMIN_HOST = re.compile(r"[A-Za-z0-9.-]+(:[0-9]+)?")
 REQUIRED = ("id", "name", "base_domain", "publish_host", "share_host")
 OPTIONAL = ("classification_policy", "security_profile", "frame_ancestors")
@@ -199,11 +199,20 @@ else:
     else:
         out = content + new_line + b"\n"
 
-out_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
 try:
-    os.write(out_fd, out)
-finally:
-    os.close(out_fd)
+    out_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        view = memoryview(out)
+        while view:
+            written = os.write(out_fd, view)
+            if written <= 0:
+                fail("short write to temp file; original .env unchanged")
+            view = view[written:]
+        os.fsync(out_fd)
+    finally:
+        os.close(out_fd)
+except OSError:
+    fail("temp file write failed; original .env unchanged")
 PY
 }
 
