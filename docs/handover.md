@@ -153,7 +153,8 @@ Finally:
 - Host provisioning, productive 23-step acceptance for both workspaces and the
   production browser walkthrough were completed and recorded in
   `docs/acceptance-report.md` (v0.1.0; `#24`, `#26`, `#29`).
-- Follow-up fixes for the v0.1.0 observations are resolved in the v0.1.1 bugfix
-  branch/PR (`#33`, `#34`, `#35`, `#36`). After deploying v0.1.1, re-verify the
-  Domains/Stats views in a real browser on both workspaces and remove the
-  v0.1.0-only Caddy/Authentik OIDC compatibility shims.
+- Follow-up fixes for the v0.1.0 observations (`#33`, `#34`, `#35`, `#36`) are
+  released as `v0.1.1` and deployed to production (`Deploy` 51598172140,
+  `image_tag=v0.1.1`). Re-verify the Domains/Stats views in an authenticated
+  real browser on both workspaces, remove the v0.1.0-only Caddy/Authentik OIDC
+  compatibility shims, and track `#37` (empty-snapshot manifest `null`).

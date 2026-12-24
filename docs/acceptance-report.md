@@ -26,6 +26,15 @@ production browser workflow verified via Authentik OIDC.
 - Management origin: `https://spaces.all-the.rest`
 - Remote-MCP endpoint: `https://spaces.all-the.rest/mcp` (Streamable HTTP,
   Bearer API key; 51 permission-checked tools)
+- Bugfix release `v0.1.1`: https://github.com/all-the-rest/spaces/releases/tag/v0.1.1
+  on `db96b0f7368753ba640df386f5de9c87e4c520e7` (`CI` 51597153519 green;
+  `Release` 51597416558 published the immutable SHA image and dispatched
+  `Deploy` 51597743758; `Release` 51597870231 published `:v0.1.1` and `:latest`,
+  anonymous pull HTTP 200; explicit `Deploy` 51598172140 with
+  `image_tag=v0.1.1` → deploy-agent HTTP 204). Production serves UI bundle
+  `index-8v_RSNJ1.js`, `/readyz` → `ready`, and `/auth/oidc/redirect` resolves
+  the discovered Authentik authorization endpoint. Fixes `#33`, `#34`, `#35`,
+  `#36`; see §8.
 - Report date: 2026-12-24
 
 ## 1. Mandatory acceptance criteria — verification matrix
@@ -207,18 +216,19 @@ content-addressed deduplication and step 21 safe garbage collection.
   exposes the `spaces` alias on `webnet` so the containerized Caddy can reach
   it. Host-local Caddy installations can use `reverse_proxy 127.0.0.1:8080`.
 - The Authentik issuer/path compatibility rewrites were specific to v0.1.0's OIDC
-  client implementation; **fixed in v0.1.1** via standard OIDC discovery
-  (issues `#35`, `#33`, `#34`, `#36` are resolved in the v0.1.1 bugfix branch/PR).
+  client implementation; **fixed and deployed in v0.1.1** via standard OIDC
+  discovery (`#35`, `#33`, `#34`, `#36` closed on `main`).
 - No unresolved operator blockers remain; issues `#24`, `#26` and `#29` were
   closed by this commit's `Closes` trailers upon merge to `main`.
 
-## 8. Follow-up observations (resolved in v0.1.1 bugfix branch/PR)
+## 8. Follow-up observations (fixed and deployed in v0.1.1)
 
-These observations from the v0.1.0 acceptance are now tracked as GitHub issues
-`#33`, `#34` and `#35` and **fixed in v0.1.1** (code + regression tests; browser
-re-verification against production after the v0.1.1 rollout is still pending —
-no v0.1.1 production deploy result is claimed here). The original evidence is
-retained below:
+These observations from the v0.1.0 acceptance were tracked as GitHub issues
+`#33`, `#34`, `#35` (plus release-tag bug `#36`) and **fixed, released as
+`v0.1.1` and deployed to production** with regression tests. Browser
+re-verification of Domains/Stats in an authenticated session remains an operator
+follow-up (no Authentik browser credentials in this environment). The original
+evidence is retained below:
 
 1. **Domains view shows `Lade Verwaltung…` (three dots) and appears stuck.**
    - Steps observed: OIDC login at `https://spaces.all-the.rest`, switch
@@ -255,6 +265,9 @@ retained below:
      `/.well-known/openid-configuration` with a 5-minute in-memory cache,
      5-second HTTP timeout and 1 MiB response limit; `authorization_endpoint`,
      `token_endpoint` and `jwks_uri` are read from discovery and bound to the
-     configured issuer's scheme+host; `iss` tolerates trailing slashes and user
-     subjects use the canonical discovered issuer (`<issuer>|<sub>`). Host shims
-     can be removed after deploying v0.1.1.
+     configured issuer's scheme+host, with HTTP redirects rejected fail-closed;
+     `iss` tolerates trailing slashes and user subjects use the canonical
+     discovered issuer (`<issuer>|<sub>`). Host shims are no longer required.
+4. **Review follow-up (`#37`, open):** empty projects store snapshot manifests as
+   JSON `null`, which can crash `HistoryPanel.svelte` on `.manifest.length`;
+   tracked separately for a source-side fix (no legacy read-side shims).
