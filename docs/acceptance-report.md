@@ -175,5 +175,7 @@ available in this execution environment.
 The productive rollout is fully wired through the GitHub pipeline
 (`CI` -> `Release` -> `Deploy` via OIDC, hidden skill `github-deploy`) and
 reaches the host deploy-agent; no manual image build or SSH rollout is required.
-It remains **open** only because of host-side provisioning (Caddy TLS, `.env`,
-`webnet`, allowlist), tracked in issues `#24`, `#26` and `#29`.
+It remains **open** only because of host-side provisioning for BOTH workspaces
+(`all-the-rest` and `photography` / `reisinger.pictures`: Caddy TLS, `.env`,
+`webnet`, allowlist), tracked in issues `#24`, `#26` and `#29`. The operator
+prompt is in `docs/handover.md`.

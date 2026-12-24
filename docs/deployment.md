@@ -100,11 +100,30 @@ DNS (A / AAAA records to the VPS, or CNAME where appropriate):
 | `share.all-the.rest` | Protected shares, workspace `all-the-rest` |
 | `reisinger.pictures`, `all-the.rest` | Workspace base domains (redirect / metadata) |
 
-Caddyfile snippet:
+Caddyfile snippet (merge with existing sites; separate site blocks keep ACME
+certificates independent for the `all-the.rest` and `reisinger.pictures` domains
+and preserve `Host`):
 
 ```caddyfile
-spaces.all-the.rest, publish.reisinger.pictures, share.reisinger.pictures,
-publish.all-the.rest, share.all-the.rest, reisinger.pictures, all-the.rest {
+spaces.all-the.rest, all-the.rest {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080
+    header {
+        -Server
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+}
+
+publish.all-the.rest, share.all-the.rest {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080
+    header {
+        -Server
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+}
+
+reisinger.pictures, publish.reisinger.pictures, share.reisinger.pictures {
     encode zstd gzip
     reverse_proxy 127.0.0.1:8080
     header {
@@ -115,7 +134,8 @@ publish.all-the.rest, share.all-the.rest, reisinger.pictures, all-the.rest {
 ```
 
 Reload Caddy after changing the Caddyfile: `caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy`.
-Verify TLS and headers: `curl -I https://spaces.all-the.rest/readyz`.
+Verify TLS and headers for every hostname: `curl -I https://spaces.all-the.rest/readyz`.
+For the complete operator prompt covering both workspaces, see `docs/handover.md`.
 
 ## Authentik OIDC setup
 
