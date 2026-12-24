@@ -102,7 +102,7 @@ jobs:
               exit 1
             fi
             tags+=$'\n'"$image:$version_tag"
-            if [ "$version_tag" = "v0.1.0" ]; then tags+=$'\n'"$image:latest"; fi
+            tags+=$'\n'"$image:latest"
           fi
           {
             echo "sha=$sha"
