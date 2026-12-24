@@ -91,7 +91,7 @@ func (a *App) workingManifest(projectID string) (Manifest, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var m Manifest
+	m := Manifest{}
 	for rows.Next() {
 		var e FileEntry
 		if err := rows.Scan(&e.Path, &e.SHA256, &e.Size, &e.MIME); err != nil {

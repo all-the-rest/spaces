@@ -240,6 +240,69 @@ func TestSnapshotsInactivityAndRestartRecovery(t *testing.T) {
 	}
 }
 
+func TestEmptyProjectManifestIsJSONArray(t *testing.T) {
+	a, admin := newTestApp(t)
+
+	assertSnapshot := func(name, projectID, id string) {
+		t.Helper()
+		var raw string
+		if err := a.DB.QueryRow(`SELECT manifest_json FROM snapshots WHERE id=?`, id).Scan(&raw); err != nil {
+			t.Fatalf("%s: query manifest_json: %v", name, err)
+		}
+		if raw != "[]" {
+			t.Fatalf("%s: stored manifest_json = %q, want []", name, raw)
+		}
+		s, err := a.GetSnapshot(admin, id)
+		if err != nil {
+			t.Fatalf("%s: GetSnapshot: %v", name, err)
+		}
+		if s.Manifest == nil || len(s.Manifest) != 0 {
+			t.Fatalf("%s: GetSnapshot manifest = %#v, want empty non-nil", name, s.Manifest)
+		}
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), `"manifest":[]`) || strings.Contains(string(b), `"manifest":null`) {
+			t.Fatalf("%s: marshaled snapshot = %s", name, b)
+		}
+		list, err := a.ListSnapshots(admin, projectID, 10, 0)
+		if err != nil || len(list) != 1 || list[0].Manifest == nil || len(list[0].Manifest) != 0 {
+			t.Fatalf("%s: ListSnapshots = %#v, %v", name, list, err)
+		}
+	}
+
+	// Manual snapshot on a freshly created project with no files.
+	manualProject := createTestProject(t, a, admin, "all-the-rest", "empty-manual")
+	manual, created, err := a.CreateSnapshot(admin, manualProject.ID, "manual", "Admin", "empty", false)
+	if err != nil || !created {
+		t.Fatalf("manual snapshot: created=%v err=%v", created, err)
+	}
+	assertSnapshot("manual", manualProject.ID, manual.ID)
+
+	// Inactivity snapshot on a freshly created project with no files.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.StartScheduler(ctx)
+	inactivityProject := createTestProject(t, a, admin, "all-the-rest", "empty-inactivity")
+	// Schedule the inactivity timer directly so the project stays empty (no files).
+	if _, err := a.DB.Exec(`UPDATE projects SET snapshot_due_at=? WHERE id=?`,
+		FormatTime(time.Now().Add(50*time.Millisecond)), inactivityProject.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.NotifyChange()
+	var inactivityID string
+	waitFor(t, 3*time.Second, func() bool {
+		snaps, _ := a.ListSnapshots(admin, inactivityProject.ID, 10, 0)
+		if len(snaps) >= 1 && snaps[0].Trigger == "inactivity" {
+			inactivityID = snaps[0].ID
+			return true
+		}
+		return false
+	})
+	assertSnapshot("inactivity", inactivityProject.ID, inactivityID)
+}
+
 func waitFor(t *testing.T, d time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(d)
