@@ -62,27 +62,34 @@ Host prerequisites (exact commands in docs/deployment.md):
    systemctl restart deploy-agent
    Ensure /srv/deploy-agent/mirrors/all-the-rest_spaces exists and its origin
    is all-the-rest/spaces (needed because the compose path is pinned).
-6. Caddy / DNS / TLS — configure ALL hostnames for BOTH workspaces and preserve
-   the Host header (Caddy reverse_proxy does by default); merge with existing
-   Caddy config instead of overwriting, and avoid forcing unrelated domains
-   onto one shared ACME certificate:
+6. Caddy / DNS / TLS — configure the FIVE Spaces hostnames for BOTH workspaces
+   and preserve the Host header (Caddy reverse_proxy does by default); merge
+   with existing Caddy config instead of overwriting, with separate site blocks
+   per domain group so the `all-the.rest` and `reisinger.pictures` ACME certs
+   stay independent:
    - spaces.all-the.rest
-   - publish.all-the.rest, share.all-the.rest, all-the.rest
-   - publish.reisinger.pictures, share.reisinger.pictures, reisinger.pictures
-   Each public hostname needs DNS pointing to the VPS (85.215.43.58, or existing
-   CNAME) and a valid ACME certificate. Example per-site block:
+   - publish.all-the.rest, share.all-the.rest
+   - publish.reisinger.pictures, share.reisinger.pictures
+   Each needs DNS pointing to the VPS (85.215.43.58, or existing CNAME) and a
+   valid ACME certificate. The apex domains `all-the.rest` (GitHub Pages) and
+   `reisinger.pictures` (Cloudflare Pages) stay on their existing CDN certs and
+   must NOT be added as Caddy sites. On this host Caddy runs as a container on
+   `webnet`, so it reaches Spaces via `reverse_proxy spaces:8080` (network
+   alias in `deploy/compose.yaml`; Spaces still publishes 127.0.0.1:8080 on the
+   host), without `encode` so ETag/304/Range and confidential headers pass
+   through unchanged. Example per-site block:
      <hostname> {
-         encode zstd gzip
-         reverse_proxy 127.0.0.1:8080
-         header {
-             -Server
-             Strict-Transport-Security "max-age=31536000; includeSubDomains"
-         }
+         header -Server
+         import security_headers
+         reverse_proxy spaces:8080
      }
-   Run: caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
-   Verify HTTPS for every hostname (curl -I https://<hostname>/readyz;
+   Roll out via `reisi007/caddyfile` (`.github/workflows/deploy.yml`, OIDC) or
+   `docker exec caddy caddy validate --config /etc/caddy/Caddyfile &&
+   docker exec caddy caddy reload --config /etc/caddy/Caddyfile`.
+   Verify HTTPS for all 7 hostnames (curl -I https://<hostname>/readyz;
    management origin answers 200 ready, publish/share origins answer 404 on
-   /readyz but serve their own routes). Previously all of these failed with
+   /readyz but serve their own routes, apex domains answer via their CDN).
+   Previously all five Spaces hosts failed with
    `curl: (35) tlsv1 alert internal error` because Caddy had no site/cert.
 7. Diagnose any remaining `500 {"error":"docker_failed"}` from the deploy-agent
    using host logs and `docker compose ... logs --tail=50 spaces`. Common causes:
