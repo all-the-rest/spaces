@@ -87,53 +87,52 @@ docker compose -f "$STACK/compose.yaml" --env-file "$STACK/.env" config --images
 Spaces inspects the HTTP `Host` header to distinguish management from published
 and shared origins, so the reverse proxy **must preserve `Host`** (Caddy's
 `reverse_proxy` does by default). No TLS is terminated inside the container;
-Caddy handles ACME certificates automatically for all public hostnames.
+Caddy handles ACME certificates automatically for the five Spaces hostnames
+below. The two apex domains remain on their existing CDN certificates and are
+not served by this Caddy.
 
 DNS (A / AAAA records to the VPS, or CNAME where appropriate):
 
-| Hostname | Role |
-|---|---|
-| `spaces.all-the.rest` | Admin UI, `/api/v1`, `/mcp`, private preview |
-| `publish.reisinger.pictures` | Public releases, workspace `photography` |
-| `share.reisinger.pictures` | Protected shares, workspace `photography` |
-| `publish.all-the.rest` | Public releases, workspace `all-the-rest` |
-| `share.all-the.rest` | Protected shares, workspace `all-the-rest` |
-| `reisinger.pictures`, `all-the.rest` | Workspace base domains (redirect / metadata) |
+| Hostname | Role | DNS / TLS |
+|---|---|---|
+| `spaces.all-the.rest` | Admin UI, `/api/v1`, `/mcp`, private preview | VPS / Caddy ACME |
+| `publish.reisinger.pictures` | Public releases, workspace `photography` | VPS / Caddy ACME |
+| `share.reisinger.pictures` | Protected shares, workspace `photography` | VPS / Caddy ACME |
+| `publish.all-the.rest` | Public releases, workspace `all-the-rest` | VPS / Caddy ACME |
+| `share.all-the.rest` | Protected shares, workspace `all-the-rest` | VPS / Caddy ACME |
+| `reisinger.pictures` | Workspace `photography` base domain (redirect / metadata) | Cloudflare Pages / CDN cert (external) |
+| `all-the.rest` | Workspace `all-the-rest` base domain (redirect / metadata) | GitHub Pages / CDN cert (external) |
 
 Caddyfile snippet (merge with existing sites; separate site blocks keep ACME
 certificates independent for the `all-the.rest` and `reisinger.pictures` domains
-and preserve `Host`):
+and preserve `Host`). On this production host Caddy itself runs in a container on
+`webnet`, so it reaches the Spaces container via the `spaces` network alias;
+`reverse_proxy` preserves the `Host` header either way (a host-local Caddy uses
+`127.0.0.1:8080`). The apex domains `all-the.rest` (GitHub Pages) and
+`reisinger.pictures` (Cloudflare Pages) stay on their existing CDN certificates
+and are deliberately not added as Caddy sites:
 
 ```caddyfile
-spaces.all-the.rest, all-the.rest {
-    encode zstd gzip
-    reverse_proxy 127.0.0.1:8080
-    header {
-        -Server
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-    }
+spaces.all-the.rest {
+    header -Server
+    import security_headers
+    reverse_proxy spaces:8080
 }
 
 publish.all-the.rest, share.all-the.rest {
-    encode zstd gzip
-    reverse_proxy 127.0.0.1:8080
-    header {
-        -Server
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-    }
+    header -Server
+    import security_headers
+    reverse_proxy spaces:8080
 }
 
-reisinger.pictures, publish.reisinger.pictures, share.reisinger.pictures {
-    encode zstd gzip
-    reverse_proxy 127.0.0.1:8080
-    header {
-        -Server
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-    }
+publish.reisinger.pictures, share.reisinger.pictures {
+    header -Server
+    import security_headers
+    reverse_proxy spaces:8080
 }
 ```
 
-Reload Caddy after changing the Caddyfile: `caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy`.
+Reload Caddy after changing the Caddyfile: `caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy` (containerized Caddy: `docker exec caddy caddy validate --config /etc/caddy/Caddyfile && docker exec caddy caddy reload --config /etc/caddy/Caddyfile`, or deploy the `reisi007/caddyfile` stack via its own GitHub Actions pipeline).
 Verify TLS and headers for every hostname: `curl -I https://spaces.all-the.rest/readyz`.
 For the complete operator prompt covering both workspaces, see `docs/handover.md`.
 

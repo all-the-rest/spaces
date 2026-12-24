@@ -131,12 +131,14 @@ DNS resolves these hosts to `85.215.43.58`; Caddy has no certificate/site
 configuration for them yet. No SSH key, OIDC secrets or host credentials are
 available in this execution environment.
 
-### Operator checklist (exact commands in `docs/deployment.md`)
+### Operator checklist (historical — superseded by `docs/deployment.md` §DNS and TLS)
 
-1. **Caddy/DNS/TLS:** add all hostnames from `docs/deployment.md` §DNS and TLS
-   to the Caddyfile with `reverse_proxy 127.0.0.1:8080` (preserve `Host`),
-   `caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy`,
-   verify `curl -I https://spaces.all-the.rest/readyz`.
+1. **Caddy/DNS/TLS:** add the five Spaces hostnames from `docs/deployment.md`
+   §DNS and TLS as separate site blocks with `reverse_proxy spaces:8080` over
+   `webnet` (containerized Caddy, preserves `Host`; no `encode`), leaving the
+   CDN-hosted apex domains untouched; validate/reload via the
+   `reisi007/caddyfile` pipeline or `docker exec caddy caddy validate &&
+   docker exec caddy caddy reload`, verify `curl -I https://spaces.all-the.rest/readyz`.
 2. **Stack directory and `.env`:** create `/opt/stacks/all-the-rest_spaces/data`
    owned by `65532:65532` (`0700`), write `.deploy-repository` containing
    `all-the-rest/spaces`, and create `/opt/stacks/all-the-rest_spaces/.env`

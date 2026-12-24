@@ -26,7 +26,8 @@ services:
       SPACES_DEV: "false"
     volumes:
       - ./data:/data
-    # Bound to loopback only; Caddy terminates TLS and forwards the Host header.
+    # Bound to loopback on the host; Caddy (containerized on webnet) reaches
+    # the service via the `spaces` network alias and preserves the Host header.
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
@@ -41,7 +42,9 @@ services:
         max-size: "1m"
         max-file: "3"
     networks:
-      - webnet
+      webnet:
+        aliases:
+          - spaces
 
 networks:
   webnet:
