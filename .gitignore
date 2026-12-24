@@ -1,0 +1,10 @@
+/data/
+*.db
+*.db-wal
+*.db-shm
+/spaces
+/spaces-cli
+/spaces-healthcheck
+*.test
+*.out
+.env

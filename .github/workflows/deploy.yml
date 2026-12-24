@@ -1,0 +1,78 @@
+name: Deploy
+
+# Roll out one already-published GHCR image tag to the production stack via the
+# host deploy-agent (OIDC, no SSH key, no long-lived secret). The deploy-agent
+# reads deploy/compose.yaml from main and sets DEPLOY_IMAGE_TAG from image_tag.
+# No push trigger and no retry: an aborted request may already have deployed.
+# For the automatic CI -> image -> deploy chain, release.yml dispatches this
+# workflow with the exact published tag (OIDC from workflow_run is forbidden).
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Already published GHCR image tag to deploy (commit SHA or v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-all-the-rest-spaces
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'all-the-rest/spaces' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    env:
+      # The deploy-agent derives <owner>_<repo> from the OIDC repository claim.
+      DEPLOY_STACK: all-the-rest_spaces
+      IMAGE_TAG: ${{ inputs.image_tag }}
+      DEPLOY_URL: ${{ vars.DEPLOY_URL || 'https://deploy.reisinger.pictures' }}
+    steps:
+      - name: Validate image_tag
+        run: |
+          case "$IMAGE_TAG" in
+            ''|*[!A-Za-z0-9._-]*) echo "::error::image_tag contains invalid characters"; exit 1 ;;
+          esac
+          case "${IMAGE_TAG:0:1}" in
+            [A-Za-z0-9]) ;;
+            *) echo "::error::image_tag must start with a letter or digit"; exit 1 ;;
+          esac
+          [ "${#IMAGE_TAG}" -le 128 ] || { echo "::error::image_tag is too long"; exit 1; }
+          [ "$IMAGE_TAG" != "latest" ] || { echo "::error::use an explicit immutable tag, not latest"; exit 1; }
+
+      - name: Require a valid HTTPS deploy endpoint
+        run: |
+          case "$DEPLOY_URL" in
+            https://*) ;;
+            *) echo "::error::DEPLOY_URL must be an https URL"; exit 1 ;;
+          esac
+
+      - name: Mint the deploy OIDC token
+        run: |
+          token="$(curl -sS -f --max-time 30 \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=deploy-vps" | jq -er .value)"
+          echo "::add-mask::$token"
+          echo "DEPLOY_TOKEN=$token" >> "$GITHUB_ENV"
+
+      - name: Deploy through the deploy-agent
+        # Deliberately NO --retry: an aborted request may already have deployed.
+        # The agent answers 204 on success; the response body explains any error
+        # (e.g. 403 stack_not_allowed, 409 env_missing).
+        run: |
+          body="$(jq -n --arg stack "$DEPLOY_STACK" --arg tag "$IMAGE_TAG" \
+            '{stack: $stack, image_tag: $tag}')"
+          status="$(curl -sS -o "$RUNNER_TEMP/deploy-response.json" -w '%{http_code}' \
+            --max-time 600 \
+            -X POST "$DEPLOY_URL/v1/deploy" \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d "$body")"
+          cat "$RUNNER_TEMP/deploy-response.json" || true
+          [ "$status" = '204' ] || { echo "::error::deploy-agent answered $status"; exit 1; }

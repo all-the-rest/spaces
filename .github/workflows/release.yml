@@ -1,0 +1,169 @@
+name: Release
+
+# Public GHCR image for Spaces. The deploy-agent (hidden skill `github-deploy`)
+# requires a strict serial order: GREEN CI on an exact commit -> publish that
+# commit's immutable image tag -> deploy exactly that tag. Therefore the primary
+# trigger is `workflow_run` on a successful CI push to main, using
+# `github.event.workflow_run.head_sha` (never the default-branch tip at run
+# creation). Version tags (`v*`) and published releases additionally publish
+# the human-readable tag (e.g. v0.1.0) alongside the immutable commit SHA, but
+# only after verifying that CI is green on that exact commit.
+#
+# GHCR package `all-the-rest/spaces` must be PUBLIC so the host deploy-agent
+# can pull anonymously (hidden skill `ghcr-visibility`).
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Optional version tag to publish alongside <sha> (e.g. v0.1.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve CI-green commit and tags
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.event == 'push'
+          && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      extra_tags: ${{ steps.resolve.outputs.extra_tags }}
+      deploy: ${{ steps.resolve.outputs.deploy }}
+    steps:
+      - name: Resolve commit and verify green CI
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.version_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            sha="$RUN_SHA"
+            version_tag=""
+            deploy="true"
+          else
+            sha="${GITHUB_SHA}"
+            version_tag=""
+            if [ "$EVENT_NAME" = "release" ]; then version_tag="$RELEASE_TAG"; fi
+            if [ "$EVENT_NAME" = "push" ]; then version_tag="$REF_NAME"; fi
+            if [ -n "$INPUT_TAG" ]; then version_tag="$INPUT_TAG"; fi
+            deploy="false"
+          fi
+          case "$sha" in
+            ''|*[!A-Za-z0-9]*) echo "::error::invalid commit sha: $sha"; exit 1 ;;
+          esac
+          [ "${#sha}" -eq 40 ] || { echo "::error::expected full 40-char sha"; exit 1; }
+
+          # Never build or publish from a commit without a green CI gate on that exact SHA.
+          # For automatic rollouts require a push-to-main CI run; for manual/tag/release
+          # builds any green CI gate on the exact SHA is sufficient.
+          runs="$(gh api --paginate "repos/$REPO/commits/$sha/check-runs")"
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            gate="$(printf '%s\n' "$runs" | jq -s --arg sha "$sha" \
+              '[.[] | .check_runs[]? | select(.name == "CI gate (push)" and .conclusion == "success" and .head_sha == $sha and .check_suite.head_branch == "main" and .check_suite.event == "push")] | length > 0')"
+          else
+            gate="$(printf '%s\n' "$runs" | jq -s --arg sha "$sha" \
+              '[.[] | .check_runs[]? | select(.name == "CI gate (push)" and .conclusion == "success" and .head_sha == $sha)] | length > 0')"
+          fi
+          [ "$gate" = "true" ] || { echo "::error::CI gate (push) is not green on $sha"; exit 1; }
+
+          extra_tags=""
+          if [ -n "$version_tag" ]; then
+            # Anchored regex: no commas, spaces or newlines may enter $GITHUB_OUTPUT or GHCR tags.
+            if [[ ! "$version_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::version tag must match vMAJOR.MINOR.PATCH: $version_tag"
+              exit 1
+            fi
+            extra_tags=",$version_tag"
+            if [ "$version_tag" = "v0.1.0" ]; then extra_tags="$extra_tags,latest"; fi
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "extra_tags=$extra_tags" >> "$GITHUB_OUTPUT"
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Build and push public GHCR image
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ghcr.io/all-the-rest/spaces:${{ needs.resolve.outputs.sha }}${{ needs.resolve.outputs.extra_tags }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha,scope=spaces
+          cache-to: type=gha,mode=max,scope=spaces
+
+  dispatch-deploy:
+    name: Dispatch deploy with the exact published tag
+    # Only for the CI-green main chain. dispatch-deploy triggers deploy.yml as a
+    # `workflow_dispatch` run because the deploy-agent forbids OIDC from
+    # `workflow_run` (403 event_not_allowed).
+    needs: [resolve, image]
+    if: needs.resolve.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Verify main has not advanced and dispatch deploy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          tip="$(gh api "repos/$REPO/commits/main" --jq .sha)"
+          if [ "$tip" != "$SHA" ]; then
+            echo "::error::main advanced to $tip; aborting deploy of $SHA (wait for its own CI -> image -> deploy chain)"
+            exit 1
+          fi
+          gh workflow run deploy.yml --ref main -f image_tag="$SHA"

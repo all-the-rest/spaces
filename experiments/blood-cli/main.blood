@@ -1,0 +1,76 @@
+/// Experimental Blood prototype: local directory manifest + SHA-256 + manifest hash.
+/// Not production code; see docs/blood-experiment.md.
+namespace spaces_blood_cli
+
+struct Entry {
+    path: str,
+    size: u64,
+    sha256: str,
+}
+
+fn nibble_char(n: u8) -> u8 {
+    "0123456789abcdef".byte(n.to_u64())
+}
+
+fn hex32(digest: [u8; 32]) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.with_capacity(64)
+    let i: u64 = 0
+    while i < 32u64 {
+        let b = digest[i]
+        out.push_byte(nibble_char(b >> 4u8))
+        out.push_byte(nibble_char(b & 15u8))
+        i += 1
+    }
+    out.to_str()?
+}
+
+fn walk(
+    dir: str,
+    prefix: str,
+    mut out: Vec<Entry>,
+) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for e in std.sys.Fs.list(dir)? {
+        if e.hidden || e.name.starts_with(".") { continue }
+        let rel = if prefix.is_empty() { e.name.clone() } else { "$prefix/${e.name}" }
+        let full = "$dir/${e.name}"
+        match e.kind {
+            .Dir => walk(full, rel, mut out)?,
+            .File => {
+                let data = std.sys.Fs.read(full)?
+                let digest = std.crypto.sha256(data.view_of())
+                out.push(Entry {
+                    path: rel,
+                    size: data.len(),
+                    sha256: hex32(digest)?,
+                })
+            }
+            _ => {}
+        }
+    }
+}
+
+fn manifest_hash(entries: [Entry]) -> str fails { std.Malformed } {
+    let h = std.crypto.Sha256.new()
+    for e in entries {
+        let line = "${e.path} ${e.size} ${e.sha256}\n"
+        std.crypto.Sha256.update(mut h, std.bytes.of_str(line))
+    }
+    hex32(std.crypto.Sha256.finish(mut h))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let dir = if args.len() > 0 { args[0] } else { "." }
+    let entries = Vec.new()
+    walk(dir, "", mut entries)?
+    let total = entries.len()
+    for e in entries {
+        std.sys.Stdio.write_out("${e.path} ${e.size} ${e.sha256}\n")?
+    }
+    std.sys.Stdio.write_out("manifest: $total files, hash ${manifest_hash(entries.view_of())?}\n")?
+    0
+}
+
+test "hex32 encodes known digest bytes" {
+    assert hex32([0u8; 32])? == "0000000000000000000000000000000000000000000000000000000000000000"
+}

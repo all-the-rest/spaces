@@ -1,0 +1,5 @@
+#!/bin/sh
+# Agent-rule gates — the preset from ratchet.
+if command -v ratchet >/dev/null 2>&1; then
+  ratchet check --tier fast -q || exit 1
+fi

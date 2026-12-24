@@ -1,0 +1,5 @@
+Package {
+    name: "spaces_blood_cli"
+    version: "0.1.0"
+    entry: "spaces_blood_cli.main"
+}

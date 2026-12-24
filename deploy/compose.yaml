@@ -1,0 +1,49 @@
+# Production compose — deploy-agent target for stack `all-the-rest_spaces`.
+# Build-free: the deploy-agent pulls this exact image from public GHCR.
+# Required host prerequisites: external network `webnet`, .env (root:root 0600),
+# and ./data owned by 65532:65532. See docs/deployment.md.
+
+services:
+  spaces:
+    image: ghcr.io/all-the-rest/spaces:${DEPLOY_IMAGE_TAG:?DEPLOY_IMAGE_TAG must be set by the deploy-agent}
+    restart: unless-stopped
+    # distroless/static-debian12:nonroot runs as uid/gid 65532.
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    env_file:
+      - .env
+    environment:
+      SPACES_ADDR: ":8080"
+      SPACES_DATA_DIR: "/data"
+      SPACES_DEV: "false"
+    volumes:
+      - ./data:/data
+    # Bound to loopback only; Caddy terminates TLS and forwards the Host header.
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "/spaces-healthcheck"]
+      interval: 15s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "3"
+    networks:
+      - webnet
+
+networks:
+  webnet:
+    external: true
+    name: webnet

@@ -1,0 +1,155 @@
+# Deployment
+
+Spaces runs as one static Go binary in one container with a single persistent
+data directory (`/data`, SQLite in WAL mode + content-addressed `blobs/`). There
+is no Node.js, Redis, external database or object store in production.
+
+## Delivery chain (CI -> GHCR -> deploy-agent)
+
+1. `.github/workflows/ci.yml` runs `gofmt`, `go vet`, `go build`, `go test -race`,
+   pinned ratchet fast gates, Docker build/runtime smoke check and (once present)
+   frontend + Playwright gates.
+2. Only after `CI gate (push)` is green on an exact commit,
+   `.github/workflows/release.yml` builds `Dockerfile` and publishes
+   `ghcr.io/all-the-rest/spaces:<40-char-sha>` (plus `v0.1.0` / `latest` for
+   `v*` tags and published releases).
+3. `release.yml` checks that `main` has not advanced and dispatches
+   `.github/workflows/deploy.yml` via `workflow_dispatch` with `image_tag=<sha>`.
+   `deploy.yml` mints an OIDC token (`audience=deploy-vps`) and POSTs
+   `{stack:"all-the-rest_spaces", image_tag:"<sha>"}` to
+   `https://deploy.reisinger.pictures/v1/deploy` (no retry).
+4. The host deploy-agent fetches `main`, writes `deploy/compose.yaml` into
+   `/opt/stacks/all-the-rest_spaces/compose.yaml`, sets `DEPLOY_IMAGE_TAG`, pulls
+   the public image and runs `docker compose -p all-the-rest_spaces up -d --wait`.
+
+### GHCR package visibility (hard requirement)
+
+The deploy-agent pulls anonymously, so `ghcr.io/all-the-rest/spaces` **must be
+public**. No CI job uses a job-level `container:` image (an anonymous pull
+before the first step would fail with exit 125 if a package were private).
+Check visibility in the GitHub org settings → Packages → `spaces` →
+**Change visibility → Public** (the Packages API `PATCH` route can return 404
+for some tokens; use the UI). Verify anonymous pull:
+
+```sh
+tok="$(curl -fsS 'https://ghcr.io/token?service=ghcr.io&scope=repository:all-the-rest/spaces:pull' | jq -r .token)"
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer $tok" \
+  -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+  "https://ghcr.io/v2/all-the-rest/spaces/manifests/v0.1.0"
+```
+
+`200` = public; `401`/`403` = set visibility to Public before deploying.
+
+## Host prerequisites (one-time, owner only)
+
+```sh
+# External edge network used by Caddy and other stacks
+docker network inspect webnet >/dev/null 2>&1 || docker network create webnet
+
+STACK=/opt/stacks/all-the-rest_spaces
+mkdir -p "$STACK/data"
+chown -R 65532:65532 "$STACK/data"   # distroless nonroot uid/gid
+chmod 0700 "$STACK/data"
+
+# Ownership marker for a manually pre-created stack dir (before first deploy)
+printf '%s\n' 'all-the-rest/spaces' > "$STACK/.deploy-repository"
+
+# Environment file from .env.example; root:root 0600, regular file (no symlink)
+install -m 0600 /dev/null "$STACK/.env"
+# Copy .env.example values and set real OIDC secrets and admin bootstrap email.
+chown root:root "$STACK/.env"
+chmod 0600 "$STACK/.env"
+
+# Deploy-agent allowlist (exact compose path + env-required)
+echo 'all-the-rest/spaces deploy/compose.yaml env-required' >> /etc/deploy-agent/allowed.repos
+systemctl restart deploy-agent
+
+# Mirror required when a compose path is pinned
+mkdir -p /srv/deploy-agent/mirrors/all-the-rest_spaces
+git -C /srv/deploy-agent/mirrors/all-the-rest_spaces remote -v  # must point to all-the-rest/spaces
+```
+
+Check interpolated variables by NAME only, never print secret values:
+
+```sh
+docker compose -f "$STACK/compose.yaml" --env-file "$STACK/.env" config --images
+```
+
+## DNS and TLS (Caddy)
+
+Spaces inspects the HTTP `Host` header to distinguish management from published
+and shared origins, so the reverse proxy **must preserve `Host`** (Caddy's
+`reverse_proxy` does by default). No TLS is terminated inside the container;
+Caddy handles ACME certificates automatically for all public hostnames.
+
+DNS (A / AAAA records to the VPS, or CNAME where appropriate):
+
+| Hostname | Role |
+|---|---|
+| `spaces.all-the.rest` | Admin UI, `/api/v1`, `/mcp`, private preview |
+| `publish.reisinger.pictures` | Public releases, workspace `photography` |
+| `share.reisinger.pictures` | Protected shares, workspace `photography` |
+| `publish.all-the.rest` | Public releases, workspace `all-the-rest` |
+| `share.all-the.rest` | Protected shares, workspace `all-the-rest` |
+| `reisinger.pictures`, `all-the.rest` | Workspace base domains (redirect / metadata) |
+
+Caddyfile snippet:
+
+```caddyfile
+spaces.all-the.rest, publish.reisinger.pictures, share.reisinger.pictures,
+publish.all-the.rest, share.all-the.rest, reisinger.pictures, all-the.rest {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080
+    header {
+        -Server
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+}
+```
+
+Reload Caddy after changing the Caddyfile: `caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy`.
+Verify TLS and headers: `curl -I https://spaces.all-the.rest/readyz`.
+
+## Authentik OIDC setup
+
+1. In Authentik: **Applications → Applications → Create** (`spaces`).
+2. **Providers → OAuth2/OpenID Provider**: type Authorization Code, client
+   authentication method `client_secret_post` or `client_secret_basic`, signing
+   key RS256, scopes `openid`, `profile`, `email`.
+3. Redirect URI (exact match):
+   `https://spaces.all-the.rest/auth/oidc/callback`.
+4. Copy client ID and client secret into `$STACK/.env`:
+
+```dotenv
+SPACES_OIDC_ISSUER=https://auth.reisinger.pictures/application/o/spaces/
+SPACES_OIDC_CLIENT_ID=<authentik-client-id>
+SPACES_OIDC_CLIENT_SECRET=<authentik-client-secret>
+SPACES_OIDC_REDIRECT_URL=https://spaces.all-the.rest/auth/oidc/callback
+SPACES_ADMIN_BOOTSTRAP_EMAIL=<first-admin@example.com>
+```
+
+The issuer URL must expose `/authorize` and `/jwks` relative to its path.
+OIDC is enabled iff `SPACES_OIDC_ISSUER` is set; omit all four `SPACES_OIDC_*`
+values to keep OIDC disabled (only intended for isolated local development).
+`SPACES_DEV` must remain `false` in production.
+
+## Deploy a known-good image
+
+```sh
+gh workflow run deploy.yml --ref main -f image_tag=<40-char-sha>
+```
+
+Wait for OIDC authorization in the `production` environment if a reviewer gate
+is configured, then verify:
+
+```sh
+docker compose -p all-the-rest_spaces -f /opt/stacks/all-the-rest_spaces/compose.yaml ps
+curl -fsS https://spaces.all-the.rest/readyz
+docker compose -p all-the-rest_spaces -f /opt/stacks/all-the-rest_spaces/compose.yaml logs --tail=50 spaces
+```
+
+The compose file binds `127.0.0.1:8080:8080` only, runs as uid/gid `65532`,
+uses `read_only: true` plus a small `/tmp` tmpfs, drops all capabilities, caps
+memory/logs, and sets a `/readyz` healthcheck. See `docs/update.md` and
+`docs/rollback.md` for rollout and recovery steps.

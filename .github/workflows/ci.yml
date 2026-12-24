@@ -1,0 +1,186 @@
+name: CI
+
+# Docs-only changes do not run the full pipeline (hidden skill `github-ci-filters`,
+# Step 1–5). Classified consumers in this repo:
+#   * `ratchet` (agent-rules preset, rule `rule-file-max-lines`) reads AGENTS.md,
+#     which is exactly at its 75-line ceiling -> AGENTS.md and AGENTS.skills.md
+#     are NOT ignored.
+#   * `.github/workflows/**` is never ignored so the pipeline can test itself.
+# Everything under docs/ and README.md is pure prose with no consumer.
+# Branch protection check: `gh api repos/all-the-rest/spaces/branches/main/protection`
+# returned 404 (no protected branch / branch not yet pushed), so a filtered run
+# cannot strand a PR on a required check. Both triggers carry the same list;
+# never set `paths` and `paths-ignore` on the same event.
+on:
+  push:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+
+# Least privilege: read-only. No job uses a job-level `container:` image, so no
+# anonymous GHCR pull can fail (hidden skill `ghcr-visibility`).
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ratchet:
+    name: ratchet gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Pinned to the v0.8.1 release commit (full SHA); the action installs the
+      # pinned binary and verifies its checksum against the release checksums.
+      - uses: all-the-rest/ratchet-cli@bd9fd98a3fe97bbed64b89db54e6171364fa8005 # v0.8.1
+        with:
+          mode: validate
+          tier: fast
+          version: v0.8.1
+
+  go:
+    name: Go backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build ./...
+      - name: Unit and integration tests
+        run: go test -race ./...
+
+  frontend:
+    name: Frontend check/test/build
+    # The Svelte 5 admin UI is added in a later milestone; this job runs as soon
+    # as frontend/pnpm-lock.yaml exists. Never weaken it with continue-on-error.
+    if: hashFiles('frontend/pnpm-lock.yaml') != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install
+        run: pnpm --dir frontend install --frozen-lockfile
+      - name: Check
+        run: pnpm --dir frontend check
+      - name: Test
+        run: pnpm --dir frontend test
+      - name: Build embedded UI
+        run: pnpm --dir frontend build
+
+  e2e:
+    name: Playwright E2E
+    # Runs once frontend/playwright.config.* exists; @smoke / @regression tags
+    # are declared in the Playwright suites (AGENTS.md DoD).
+    if: hashFiles('frontend/playwright.config.*') != ''
+    needs: [go]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install E2E dependencies
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend exec playwright install --with-deps chromium
+      - name: Start Spaces
+        env:
+          SPACES_DEV: "true"
+          SPACES_ADDR: "127.0.0.1:8080"
+          SPACES_DATA_DIR: ${{ runner.temp }}/spaces-e2e-data
+        run: |
+          mkdir -p "$SPACES_DATA_DIR"
+          go run ./cmd/spaces > "$RUNNER_TEMP/spaces-e2e.log" 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/readyz >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/spaces-e2e.log"
+          exit 1
+      - name: Run tagged E2E suites
+        env:
+          SPACES_E2E_BASE_URL: http://127.0.0.1:8080
+        run: pnpm --dir frontend e2e
+      - name: Server log
+        if: always()
+        run: cat "$RUNNER_TEMP/spaces-e2e.log" || true
+
+  docker:
+    name: Docker build check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build image
+        run: docker build -t spaces:ci .
+      - name: Runtime smoke check (non-root, read-only, /readyz)
+        run: |
+          set -euo pipefail
+          cid="$(docker run -d --rm --read-only --tmpfs /tmp:size=16m,mode=1777 \
+            --user 65532:65532 -p 127.0.0.1::8080 spaces:ci)"
+          trap 'docker stop "$cid" >/dev/null 2>&1 || true' EXIT
+          port="$(docker port "$cid" 8080/tcp | head -n1 | cut -d: -f2)"
+          for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/readyz"; then exit 0; fi
+            sleep 1
+          done
+          echo "::error::/readyz did not become ready"
+          docker logs "$cid" || true
+          exit 1
+
+  ci-gate:
+    name: CI gate (push)
+    needs: [ratchet, go, frontend, e2e, docker]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check all gate results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          results = json.loads(os.environ["RESULTS"])
+          failed = [name for name, job in results.items()
+                    if job.get("result") not in ("success", "skipped")]
+          if failed:
+              print("Failed gates: " + ", ".join(sorted(failed)), file=sys.stderr)
+              sys.exit(1)
+          print("All gates passed (conditional jobs may be skipped)")
+          PY
