@@ -36,10 +36,15 @@ RUN mkdir -p /src/build-healthcheck \
       'if strings.HasPrefix(addr, "[::]") { addr = "127.0.0.1" + strings.TrimPrefix(addr, "[::]") }' \
       'if strings.HasPrefix(addr, "0.0.0.0:") { addr = "127.0.0.1" + strings.TrimPrefix(addr, "0.0.0.0") }' \
       'c := &http.Client{Timeout: 2 * time.Second}' \
-      'r, err := c.Get("http://" + addr + "/readyz")' \
+      'r, err := http.NewRequest("GET", "http://" + addr + "/readyz", nil)' \
       'if err != nil { os.Exit(1) }' \
-      'defer r.Body.Close()' \
-      'if r.StatusCode != 200 { os.Exit(1) }' \
+      'host := os.Getenv("SPACES_HEALTHCHECK_HOST")' \
+      'if host == "" { host = "spaces.all-the.rest" }' \
+      'r.Host = host' \
+      'resp, err := c.Do(r)' \
+      'if err != nil { os.Exit(1) }' \
+      'defer resp.Body.Close()' \
+      'if resp.StatusCode != 200 { os.Exit(1) }' \
       '}' \
       > /src/build-healthcheck/main.go \
     && CGO_ENABLED=0 GOOS=linux \
