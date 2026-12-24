@@ -11,7 +11,7 @@ geprüft am: 2026-12-24
 | `project-gates` | ja | `ratchet.config.jsonc`, `ratchet.baseline.json`, `.githooks/pre-commit`, `.github/workflows/ci.yml` | |
 | `skills-marker` | ja | `AGENTS.skills.md` (dieser Cursor) | |
 | `github-ci-filters` | ja | `.github/workflows/ci.yml` (`paths-ignore`) | |
-| `github-deploy` | ja | `.github/workflows/deploy.yml`, `deploy/compose.yaml` | |
+| `github-deploy` | ja | `.github/workflows/{ci,release,deploy}.yml`, `deploy/compose.yaml`, `docs/{deployment,handover,acceptance-report}.md` | Produktiv-Rollout offen (Betreiber-Voraussetzungen, `#24`/`#26`/`#29`) |
 | `ghcr-visibility` | ja | `.github/workflows/release.yml` (public GHCR package) | |
 | `generated-docs` | ja | `docs/openapi.yaml`, `scripts/check-docs-drift.sh` | |
 | `agent-config` | nein | | betrifft globale Maschinenkonfiguration, nicht dieses Repo |

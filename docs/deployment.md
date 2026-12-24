@@ -6,9 +6,15 @@ is no Node.js, Redis, external database or object store in production.
 
 ## Delivery chain (CI -> GHCR -> deploy-agent)
 
+This chain implements the hidden skill **`github-deploy`**
+(`/projects/agents-skills/.agents/skills/github-deploy/SKILL.md`): mandatory
+serial order **GREEN CI on exact commit -> publish immutable image -> deploy
+exactly that tag**, OIDC from `workflow_dispatch` only (the deploy-agent forbids
+`event_name=workflow_run`), no push-triggered deploy and no retry on POST.
+
 1. `.github/workflows/ci.yml` runs `gofmt`, `go vet`, `go build`, `go test -race`,
-   pinned ratchet fast gates, Docker build/runtime smoke check and (once present)
-   frontend + Playwright gates.
+   pinned ratchet fast gates, Docker build/runtime smoke check, frontend and
+   Playwright gates.
 2. Only after `CI gate (push)` is green on an exact commit,
    `.github/workflows/release.yml` builds `Dockerfile` and publishes
    `ghcr.io/all-the-rest/spaces:<40-char-sha>` (plus `v0.1.0` / `latest` for
@@ -153,3 +159,25 @@ The compose file binds `127.0.0.1:8080:8080` only, runs as uid/gid `65532`,
 uses `read_only: true` plus a small `/tmp` tmpfs, drops all capabilities, caps
 memory/logs, and sets a `/readyz` healthcheck. See `docs/update.md` and
 `docs/rollback.md` for rollout and recovery steps.
+
+## Troubleshooting `500 {"error":"docker_failed"}`
+
+The deploy-agent returns `docker_failed` when `docker compose pull` or
+`docker compose up -d --wait` fails on the host. Check in this order:
+
+1. Run `docker compose -p all-the-rest_spaces -f /opt/stacks/all-the-rest_spaces/compose.yaml --env-file /opt/stacks/all-the-rest_spaces/.env config --images`
+   and inspect the exact compose error (missing `.env`, unset `DEPLOY_IMAGE_TAG`,
+   missing external `webnet`, port `127.0.0.1:8080` already allocated).
+2. Anonymous registry pull from the host:
+   `docker pull ghcr.io/all-the-rest/spaces:v0.1.0` (package must be public).
+3. Check the container log after an `up` attempt:
+   `docker compose -p all-the-rest_spaces -f /opt/stacks/all-the-rest_spaces/compose.yaml logs --tail=50 spaces`.
+   The built-in `/spaces-healthcheck` sends `Host: spaces.all-the.rest` to
+   `/readyz` (override with `SPACES_HEALTHCHECK_HOST`) because host routing
+   rejects unknown Host headers with 404.
+4. If Caddy has no site/certificate for the Spaces hostnames, TLS handshakes
+   fail with `curl: (35) tlsv1 alert internal error` even when the container is
+   healthy; configure the Caddyfile as in § DNS and TLS.
+
+For the complete handover prompt covering all host-side steps that cannot be
+executed from a developer workstation, see `docs/handover.md`.
