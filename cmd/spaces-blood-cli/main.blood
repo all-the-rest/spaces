@@ -1,0 +1,91 @@
+/// Production Blood CLI for the Spaces management API.
+/// Sole Spaces CLI; protocol documented in docs/blood-cli.md.
+namespace spaces_blood_cli
+
+/// Cleartext HTTP requires an explicit truthy SPACES_ALLOW_HTTP (1, true, yes).
+priv fn allow_http_enabled() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("SPACES_ALLOW_HTTP") {
+        .Some(v) => {
+            let low = std.text.lower(std.text.trim(v))
+            low == "1" || low == "true" || low == "yes"
+        }
+        .None => false
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let fetch_cfg = http.ClientFetchConfig {
+        allow_http: allow_http_enabled()
+        allow_private_ips: true
+    }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+        try {
+            dispatch(args)?
+        } catch {
+            CliError { message, .. } => {
+                err("spaces-blood-cli: ${redact_secrets(message)}")
+                1u8
+            }
+            std.sys.IoError { path, .. } => {
+                err("spaces-blood-cli: I/O error at ${redact_secrets(path)}")
+                1u8
+            }
+        }
+    }
+}
+
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    if args.len() == 0u64 { out(usage_text())?; return 0u8 }
+    let cmd = args[0]
+    let rest: [str] = args.view_of()[1..]
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        out(usage_text())?
+        return 0u8
+    }
+    if cmd == "version" || cmd == "--version" {
+        out("$VERSION_TEXT\n")?
+        return 0u8
+    }
+    let cfg = load_config()?
+    if cmd == "login" { return cmd_login(rest, cfg)? }
+    let creds = require_auth(cfg)?
+    match cmd {
+        "workspaces" => if rest.len() > 0u64 && rest[0] == "list" {
+            cmd_workspaces(rest[1..rest.len()], creds)?
+        } else {
+            err("usage: spaces-blood-cli workspaces list [--json]")
+            1u8
+        }
+        "projects" => if rest.len() > 0u64 && rest[0] == "list" {
+            cmd_projects(rest[1..rest.len()], creds)?
+        } else {
+            err("usage: spaces-blood-cli projects list [--workspace ID] [--q QUERY] [--json]")
+            1u8
+        }
+        "init" => cmd_init(rest, cfg)?,
+        "deploy" => cmd_deploy(rest, cfg, creds)?,
+        "diff" => cmd_diff(rest, cfg, creds)?,
+        "snapshot" => if rest.len() > 0u64 && rest[0] == "create" {
+            cmd_snapshot_create(rest[1..rest.len()], cfg, creds)?
+        } else {
+            err("usage: spaces-blood-cli snapshot create [--project SLUG] [--description TEXT]")
+            1u8
+        }
+        "rollback" => cmd_rollback(rest, cfg, creds)?,
+        "share" => if rest.len() > 0u64 && rest[0] == "create" {
+            cmd_share_create(rest[1..rest.len()], cfg, creds)?
+        } else {
+            err("usage: spaces-blood-cli share create --project SLUG")
+            1u8
+        }
+        "preview" => cmd_preview(rest, cfg, creds)?,
+        "publish" => cmd_publish(rest, cfg, creds)?,
+        "unpublish" => cmd_unpublish(rest, cfg, creds)?,
+        "live-preview" => cmd_live_preview(rest, cfg, creds)?,
+        _ => {
+            err("spaces-blood-cli: unknown command \"$cmd\" (try `spaces-blood-cli --help`)")
+            1u8
+        }
+    }
+}

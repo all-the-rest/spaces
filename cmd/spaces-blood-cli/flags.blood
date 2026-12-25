@@ -1,0 +1,110 @@
+/// Go-style flag parsing kept intentionally for exact CLI compatibility:
+/// options after positional arguments, `--flag=value`, and the `--` terminator.
+namespace spaces_blood_cli
+
+pub struct Opts {
+    pub values: std.Map<str, str>
+    pub bools: std.Set<str>
+    pub pos: Vec<str>
+}
+
+pub fn parse_args(args: [str], bool_names: [str], value_names: [str]) -> Opts fails { CliError } {
+    let values = std.Map.new<str, str>()
+    let bools = std.Set.new<str>()
+    let pos = Vec.new<str>()
+    let i: u64 = 0u64
+    let only_pos: bool = false
+    while i < args.len() {
+        let a = args[i]
+        if only_pos || !a.starts_with("-") || a == "-" {
+            pos.push(a.clone())
+        } else if a == "--" {
+            only_pos = true
+        } else {
+            let body = if a.starts_with("--") { a[2..a.len()] } else { a[1..a.len()] }
+            let eq = try { std.text.find(body, "=")? } catch { std.NotFound { .. } => body.len() }
+            let name = if eq < body.len() { body[0..eq].clone() } else { body.clone() }
+            let inline = if eq < body.len() { Option<str>.Some(body[eq + 1u64..body.len()].clone()) } else { Option<str>.None }
+            if names_contain(bool_names, name) {
+                match inline {
+                    .Some(v) => if v != "true" && v != "false" {
+                        fail CliError { status: 0u16, code: "BadFlag", message: "invalid boolean value for --$name" }
+                    } else if v == "true" {
+                        bools.insert(name)
+                    }
+                    .None => bools.insert(name)
+                }
+            } else if names_contain(value_names, name) {
+                match inline {
+                    .Some(v) => values.insert(name, v)
+                    .None => {
+                        i += 1u64
+                        if i >= args.len() {
+                            fail CliError { status: 0u16, code: "BadFlag", message: "missing value for --$name" }
+                        }
+                        values.insert(name, args[i].clone())
+                    }
+                }
+            } else {
+                fail CliError { status: 0u16, code: "BadFlag", message: "unknown flag --$name" }
+            }
+        }
+        i += 1u64
+    }
+    Opts { values, bools, pos }
+}
+
+priv fn names_contain(names: [str], want: str) -> bool {
+    for n in names { if n == want { return true } }
+    false
+}
+
+priv fn opt_str(o: Opts, name: str, fallback: str) -> str {
+    o.values.get(name) ?? fallback
+}
+
+priv fn opt_u64(o: Opts, name: str, fallback: u64) -> u64 fails { CliError } {
+    match o.values.lookup(name) {
+        .None => fallback
+        .Some(v) => try {
+            std.num.parse_u64(v)?
+        } catch {
+            std.Malformed { .. } => fail CliError {
+                status: 0u16, code: "BadFlag", message: "invalid number for --$name: $v"
+            }
+            std.Overflow { .. } => fail CliError {
+                status: 0u16, code: "BadFlag", message: "number out of range for --$name: $v"
+            }
+        }
+    }
+}
+
+priv fn opt_bool(o: Opts, name: str) -> bool {
+    o.bools.contains(name)
+}
+
+priv fn pos_at(o: Opts, i: u64) -> str {
+    o.pos.get(i) ?? ""
+}
+
+test "flags after positional args and --terminator" {
+    let opts = parse_args(["dist", "--draft", "--project=demo", "--", "-weird"], ["draft", "json"], ["project", "mode"])?
+    assert pos_at(opts, 0u64) == "dist"
+    assert opt_bool(opts, "draft")
+    assert !opt_bool(opts, "json")
+    assert opt_str(opts, "project", "") == "demo"
+    assert pos_at(opts, 1u64) == "-weird"
+}
+
+test "flags reject unknown and missing values" {
+    let unknown = try parse_args(["--nope"], ["draft"], ["project"])
+    assert match unknown.err() {
+        .Some(e) => e.code == "BadFlag"
+        .None => false
+    }
+    let missing = try parse_args(["--project"], ["draft"], ["project"])
+    assert match missing.err() {
+        .Some(e) => e.code == "BadFlag"
+        .None => false
+    }
+}

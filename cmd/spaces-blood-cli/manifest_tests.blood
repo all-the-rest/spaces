@@ -1,0 +1,176 @@
+namespace spaces_blood_cli
+
+test "hex32 encodes known digest bytes" {
+    assert std.enc.hex_32([0u8; 32]) == "0000000000000000000000000000000000000000000000000000000000000000"
+    assert std.enc.hex_32([255u8; 32]) == "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}
+
+test "manifest hash matches sha256 of canonical Go JSON" {
+    let entries: Vec<FileEntry> = [
+        FileEntry {
+            path: "a.txt"
+            sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+            size: 6u64
+            mime: "text/plain; charset=utf-8"
+        }
+        FileEntry {
+            path: "assets/b.css"
+            sha256: "2708d73bf31c36cdfa1aa466551ed101017280fa546caba4473cfef6e92a93b5"
+            size: 7u64
+            mime: "text/css; charset=utf-8"
+        }
+    ]
+    assert manifest_hash(entries) == "80fd4b7e4c0d33d6f947f20434b937e7092c8185c82cce97a4f17d1849797d2e"
+    assert total_bytes(entries.view_of()) == 13u64
+}
+
+test "MIME resolution matches Go mime.TypeByExtension (globs2 precedence)" {
+    provide { std.sys.Host } {
+        let types = load_mime_types()
+        // Ground truth from Go stdlib mime.TypeByExtension on this host (globs2 loaded).
+        assert mime_for("a.otf", types) == "application/vnd.oasis.opendocument.formula-template"
+        assert mime_for("a.yaml", types) == "application/x-yaml"
+        assert mime_for("a.yml", types) == "application/x-yaml"
+        assert mime_for("a.tgz", types) == "application/x-compressed-tar"
+        assert mime_for("a.eot", types) == "application/octet-stream"
+        assert mime_for("a.webmanifest", types) == "application/octet-stream"
+        assert mime_for("a.md", types) == "text/markdown; charset=utf-8"
+        assert mime_for("a.txt", types) == "text/plain; charset=utf-8"
+        assert mime_for("style.css", types) == "text/css; charset=utf-8"
+        assert mime_for("index.html", types) == "text/html; charset=utf-8"
+        assert mime_for("app.js", types) == "text/javascript; charset=utf-8"
+        assert mime_for("image.webp", types) == "image/webp"
+        assert mime_for("favicon.ico", types) == "image/vnd.microsoft.icon"
+        assert mime_for("font.woff2", types) == "font/woff2"
+        assert mime_for("assets.v1/README", types) == "application/octet-stream"
+        assert mime_for("assets.v1/archive.tar.gz", types) == "application/gzip"
+        assert mime_for("dir.with.dots/noext", types) == "application/octet-stream"
+        assert go_mime_type("text/x-markdown") == "text/x-markdown; charset=utf-8"
+        assert go_mime_type("text/plain; charset=utf-8") == "text/plain; charset=utf-8"
+        assert go_mime_type("application/x-yaml") == "application/x-yaml"
+    }
+}
+
+test "walk_manifest hash matches Go stdlib on globs2 extensions" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("spaces-blood-globs2-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        let exts: [str] = [
+            ".otf", ".yaml", ".yml", ".tgz", ".eot", ".webmanifest", ".md",
+            ".txt", ".css", ".html", ".js", ".webp", ".ico", ".woff2"
+        ]
+        let i: u64 = 0u64
+        for ext in exts {
+            std.sys.Fs.write(path_join(root, "f$i$ext"), std.bytes.of_str("content$i\n"))?
+            i += 1u64
+        }
+        let m = walk_manifest(root)?
+        assert m.len() == 14u64
+        assert manifest_hash(m) == "ca0b3e3efe298d5f485d0dc8c8982761a15f6f6f655ea3d265aee140aeceeb7c"
+    }
+}
+
+test "walk_manifest MIME and hash match Go canonical JSON" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("spaces-blood-mime-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all(path_join(root, "assets.v1"))?
+        std.sys.Fs.write(path_join(root, "a.txt"), std.bytes.of_str("hi\n"))?
+        std.sys.Fs.write(path_join(root, "style.css"), std.bytes.of_str("body{}\n"))?
+        std.sys.Fs.write(path_join(root, "index.html"), std.bytes.of_str("<h1>hi</h1>\n"))?
+        std.sys.Fs.write(path_join(root, "app.js"), std.bytes.of_str("console.log(1)\n"))?
+        std.sys.Fs.write(path_join(root, "image.webp"), std.bytes.of_str("RIFF"))?
+        let ico: Vec<u8> = b"\x00\x00\x01\x00"
+        std.sys.Fs.write(path_join(root, "favicon.ico"), ico)?
+        std.sys.Fs.write(path_join(root, "font.woff2"), std.bytes.of_str("wOF2"))?
+        std.sys.Fs.write(path_join(root, "assets.v1/README"), std.bytes.of_str("readme\n"))?
+        let m = walk_manifest(root)?
+        assert m.len() == 8u64
+        assert match find_entry(m.view_of(), "a.txt") { .Some(e) => e.mime == "text/plain; charset=utf-8", .None => false }
+        assert match find_entry(m.view_of(), "style.css") { .Some(e) => e.mime == "text/css; charset=utf-8", .None => false }
+        assert match find_entry(m.view_of(), "index.html") { .Some(e) => e.mime == "text/html; charset=utf-8", .None => false }
+        assert match find_entry(m.view_of(), "app.js") { .Some(e) => e.mime == "text/javascript; charset=utf-8", .None => false }
+        assert match find_entry(m.view_of(), "image.webp") { .Some(e) => e.mime == "image/webp", .None => false }
+        assert match find_entry(m.view_of(), "favicon.ico") { .Some(e) => e.mime == "image/vnd.microsoft.icon", .None => false }
+        assert match find_entry(m.view_of(), "font.woff2") { .Some(e) => e.mime == "font/woff2", .None => false }
+        assert match find_entry(m.view_of(), "assets.v1/README") { .Some(e) => e.mime == "application/octet-stream", .None => false }
+        assert manifest_hash(m) == "e6421d8a48f430ae642a39c3e37e5b8d2faa0af4a88dbc2a79a99949ba0d6437"
+    }
+}
+
+test "manifest hash escapes Go HTML chars and keeps UTF-8" {
+    let entries: Vec<FileEntry> = [FileEntry {
+        path: "a<b>&c/é.txt"
+        sha256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        size: 1u64
+        mime: "text/plain; charset=utf-8"
+    }]
+    assert go_json_escape(std.json.encode(entries.clone())) ==
+        "[{\"path\":\"a\\u003cb\\u003e\\u0026c/é.txt\",\"sha256\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"size\":1,\"mime\":\"text/plain; charset=utf-8\"}]"
+    assert manifest_hash(entries) == "4ddfff758efbf4a4353c19c7a1027848e63467bf2bbb11a80d01ce2b05c70267"
+}
+
+test "manifest hash escapes U+2028 and U+2029 like Go encoding/json" {
+    let entries: Vec<FileEntry> = [FileEntry {
+        path: "a b c.txt"
+        sha256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        size: 1u64
+        mime: "text/plain; charset=utf-8"
+    }]
+    assert go_json_escape(std.json.encode(entries.clone())) ==
+        "[{\"path\":\"a\\u2028b\\u2029c.txt\",\"sha256\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"size\":1,\"mime\":\"text/plain; charset=utf-8\"}]"
+    assert manifest_hash(entries) == "a0eeadd8a930eaa0bd20c3bfaaa952e52cb3c42c3560131111f979e359ce4eac"
+}
+
+test "relative path validation" {
+    assert validate_rel_path("index.html")
+    assert validate_rel_path("assets/app.js")
+    assert !validate_rel_path("")
+    assert !validate_rel_path("/abs.html")
+    assert !validate_rel_path("../escape")
+    assert !validate_rel_path("a/../b")
+    assert !validate_rel_path("a\\b")
+    assert !validate_rel_path(".hidden")
+    assert !validate_rel_path("dir/.hidden")
+    assert !validate_rel_path("a//b")
+}
+
+test "walk_manifest skips dotfiles and sorts by path" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("spaces-blood-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all(path_join(root, "assets"))?
+        std.sys.Fs.write(path_join(root, "index.html"), std.bytes.of_str("<h1>hi</h1>\n"))?
+        std.sys.Fs.write(path_join(root, "assets/style.css"), std.bytes.of_str("body{}\n"))?
+        std.sys.Fs.write(path_join(root, ".secret"), std.bytes.of_str("hidden\n"))?
+        std.sys.Fs.write(path_join(root, "assets/.ignored"), std.bytes.of_str("hidden\n"))?
+        let entries = walk_manifest(root)?
+        assert entries.len() == 2u64
+        assert entries[0].path == "assets/style.css"
+        assert entries[1].path == "index.html"
+        let (sha, size) = hash_file(path_join(root, "assets/style.css"))?
+        assert sha == "2708d73bf31c36cdfa1aa466551ed101017280fa546caba4473cfef6e92a93b5"
+        assert size == 7u64
+    }
+}
+
+test "compare classifies added, modified and deleted" {
+    let remote: Vec<FileEntry> = [
+        FileEntry { path: "a.txt", sha256: "old", size: 3u64, mime: "text/plain" }
+        FileEntry { path: "gone.txt", sha256: "gone", size: 4u64, mime: "text/plain" }
+    ]
+    let local: Vec<FileEntry> = [
+        FileEntry { path: "a.txt", sha256: "new", size: 3u64, mime: "text/plain" }
+        FileEntry { path: "new.txt", sha256: "added", size: 5u64, mime: "text/plain" }
+    ]
+    let (added, modified, deleted) = compare(remote.view_of(), local.view_of())
+    assert added.len() == 1u64
+    assert added[0].path == "new.txt"
+    assert modified.len() == 1u64
+    assert modified[0].path == "a.txt"
+    assert deleted.len() == 1u64
+    assert deleted[0].path == "gone.txt"
+}

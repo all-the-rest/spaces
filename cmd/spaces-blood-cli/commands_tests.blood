@@ -1,0 +1,48 @@
+namespace spaces_blood_cli
+
+test "snapshot diff change breakdown matches Go changeOps" {
+    let changes: [PreviewChange] = [
+        PreviewChange { path: "a.txt", before_sha256: "", after_sha256: "", before_size: 0u64, after_size: 0u64, operation: "create" }
+        PreviewChange { path: "b.txt", before_sha256: "", after_sha256: "", before_size: 0u64, after_size: 0u64, operation: "create" }
+        PreviewChange { path: "c.txt", before_sha256: "", after_sha256: "", before_size: 0u64, after_size: 0u64, operation: "update" }
+        PreviewChange { path: "d.txt", before_sha256: "", after_sha256: "", before_size: 0u64, after_size: 0u64, operation: "delete" }
+    ]
+    assert change_ops(changes) == "2 create, 1 update, 1 delete"
+    let empty: [PreviewChange] = []
+    assert change_ops(empty) == ""
+}
+
+test "conflict_err wraps 409 and leaves other errors unchanged" {
+    let conflict = conflict_err(CliError { status: 409u16, code: "Conflict", message: "stale revision" })
+    assert conflict.status == 409u16
+    assert conflict.code == "Conflict"
+    assert conflict.message.contains("re-run `spaces-blood-cli deploy` to reconcile")
+    assert conflict.message.contains("stale revision")
+    let other = conflict_err(CliError { status: 500u16, code: "Internal", message: "boom" })
+    assert other.code == "Internal"
+    assert other.message == "boom"
+}
+
+test "SPACES_ALLOW_HTTP requires a truthy value" {
+    let cases: [(str, bool)] = [
+        ("1", true)
+        ("true", true)
+        ("TRUE", true)
+        ("yes", true)
+        (" Yes ", true)
+        ("0", false)
+        ("false", false)
+        ("no", false)
+        ("", false)
+    ]
+    for (value, expected) in cases {
+        let env = std.sys.EnvMap.from([("SPACES_ALLOW_HTTP", value.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert allow_http_enabled() == expected
+        }
+    }
+    let unset = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move unset) } {
+        assert !allow_http_enabled()
+    }
+}

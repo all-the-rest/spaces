@@ -1,18 +1,27 @@
-# ADR-006: Go production CLI, separate Blood experiment
+# ADR-006: Blood CLI, Go server
 
-**Status:** Accepted (2026-12-24)
+**Status:** Superseded 2026-12-25 (Accepted 2026-12-24)
 
 ## Context
-The user asked to evaluate the Blood programming language (https://blood-lang.org/) for a
-CLI prototype while requiring production network communication to use established,
-battle-tested components.
+The user asked to evaluate Blood (https://blood-lang.org/) for a CLI while requiring
+production network communication to use established, battle-tested components. The
+2026-12-24 experiment (`docs/blood-experiment.md`) recommended Go, so the first
+production CLI was written in Go. On 2026-12-25 the user explicitly decided to use
+Blood for the production CLI despite its alpha status, requiring feature parity with
+the Go CLI, and to remove the Go CLI once parity was verified (#43, #45).
 
 ## Decision
-The deployment protocol is language-independent (manifest, missing blobs, atomic commit).
-The production CLI is implemented in Go using the standard library. An experimental
-Blood prototype lives in `experiments/blood-cli` (or a documented feasibility report if
-the toolchain is unusable) and never blocks the server release.
+The deployment protocol is language-independent (relative paths + SHA-256 manifest,
+missing blobs, upload sessions, atomic commit) and is shared by the Go server and the
+CLI. `cmd/spaces-blood-cli/` is now the sole Spaces CLI; `cmd/spaces-cli/` was removed
+after independent verification confirmed command, manifest/MIME/hash and retry parity.
 
 ## Consequences
-No release risk from an immature compiler; the experiment is documented with measured
-criteria (stability, HTTP/TLS/FS/hashing, cross-compilation, binary size, RAM, build time).
+- The CLI build requires Blood 0.0.22 and Clang 16+; local validation is focused
+  (`blood check`, `blood test`, `blood build`, `--version`/`--help`), full suites in CI.
+- Blood v0.0.22 is pre-alpha with no backward compatibility before 1.0; `std.crypto`
+  and `pkg/tls` are explicitly unaudited. This is an accepted user risk, not an
+  endorsement of Blood's cryptography for production security.
+- Known non-parity limitations remain documented in `docs/blood-cli.md`: 64 MiB
+  buffered per-file upload cap, interactive login without echo suppression, and
+  simplified tabular output. The Go server (not the CLI) terminates HTTPS.

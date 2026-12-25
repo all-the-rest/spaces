@@ -3,8 +3,9 @@
 *.db-wal
 *.db-shm
 /spaces
-/spaces-cli
 /spaces-healthcheck
 *.test
 *.out
 .env
+cmd/spaces-blood-cli/.blood/
+/spaces-blood-cli

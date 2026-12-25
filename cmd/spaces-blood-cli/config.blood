@@ -1,0 +1,145 @@
+/// Credential and project-local configuration for the Spaces REST API.
+namespace spaces_blood_cli
+
+pub const PROJECT_CONFIG_FILE: str = ".spaces.json"
+
+pub struct Credentials {
+    pub server: str
+    pub key: str
+}
+
+/// Strip trailing slashes from a server origin.
+priv fn trim_server(s: str) -> str {
+    let out = s.clone()
+    while out.ends_with("/") && out.len() > 1u64 {
+        out = out[0..out.len() - 1u64].clone()
+    }
+    out
+}
+
+pub fn config_path() -> str needs { std.sys.Env } fails { CliError } {
+    let override_path = std.sys.Env.var("SPACES_CONFIG")
+    if override_path is .Some(p) { return p }
+    let home = std.sys.Env.var("HOME") ?? fail CliError {
+        status: 0u16, code: "NoHome", message: "cannot resolve home directory (set SPACES_CONFIG)"
+    }
+    "$home/.config/spaces/config.json"
+}
+
+priv fn path_parent(p: str) -> str {
+    match std.path.parent_view(p) {
+        .Some(v) => if v.is_empty() { "." } else { "$v" }
+        .None => "."
+    }
+}
+
+priv fn path_join(a: str, b: str) -> str {
+    std.path.join(a, b)
+}
+
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    let p = config_path()?
+    let cfg = Config { server: "", api_key: "" }
+    if try { std.sys.Fs.exists(p)? } catch {
+        std.sys.IoError { path, .. } => fail io_cli("stat", path)
+    } {
+        let text = try { std.sys.Fs.read_text(p)? } catch {
+            std.sys.IoError { path, .. } => fail io_cli("read", path)
+            std.Malformed { .. } => fail CliError { status: 0u16, code: "Malformed", message: "config is not valid UTF-8" }
+        }
+        cfg = try { std.json.decode<Config>(text)? } catch {
+            std.json.Bad { .. } => fail CliError { status: 0u16, code: "BadConfig", message: "cannot parse $p" }
+        }
+    }
+    let env_server = std.sys.Env.var("SPACES_SERVER")
+    if env_server is .Some(v) { cfg.server = v }
+    let env_key = std.sys.Env.var("SPACES_API_KEY")
+    if env_key is .Some(v) { cfg.api_key = v }
+    cfg.server = trim_server(cfg.server)
+    cfg
+}
+
+/// Writes config atomically with mode 0600 (never exposes the API key).
+pub fn save_config(cfg: Config) -> str needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    let p = config_path()?
+    let dir = path_parent(p)
+    let dir_exists = try { std.sys.Fs.exists(dir)? } catch {
+        std.sys.IoError { path, .. } => fail io_cli("stat", path)
+    }
+    if !dir_exists {
+        try { std.sys.Fs.create_dir_mode(dir, 0o700)? } catch {
+            std.sys.IoError { path, .. } => fail io_cli("mkdir", path)
+        }
+    }
+    let text = std.json.encode_pretty(cfg)
+    try { write_private_file(p, "$text\n")? } catch {
+        std.sys.IoError { path, .. } => fail io_cli("write", path)
+    }
+    p
+}
+
+/// Removes a temporary private file on failure without masking the original error.
+priv fn remove_tmp_quiet(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+}
+
+/// Atomic create/rename with explicit 0600 mode; safe even when overwriting a 0644 file.
+pub fn write_private_file(path: str, content: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed(path)
+    let dir = path_parent(path)
+    let leaf = std.path.file_name_view(path) ?? "config.json"
+    let tmp = path_join(dir, ".${leaf}.tmp-$pid-$nonce")
+    errdefer remove_tmp_quiet(tmp)
+    let tmp_path = std.path.OsPath.from_str(tmp)
+    let fd = std.sys.Fs.open_mode_os(tmp_path, std.sys.OpenHow.CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(content))?
+    std.sys.Fs.rename(tmp, path)?
+}
+
+pub fn load_project_config(dir: str) -> ProjectConfig needs { std.sys.Fs } fails { CliError } {
+    let p = path_join(dir, PROJECT_CONFIG_FILE)
+    let exists = try { std.sys.Fs.exists(p)? } catch {
+        std.sys.IoError { path, .. } => fail io_cli("stat", path)
+    }
+    if !exists {
+        return ProjectConfig { server: "", project: "", workspace: "", mode: "", dir: "" }
+    }
+    let text = try { std.sys.Fs.read_text(p)? } catch {
+        std.sys.IoError { path, .. } => fail io_cli("read", path)
+        std.Malformed { .. } => fail CliError { status: 0u16, code: "Malformed", message: "cannot read $p as UTF-8" }
+    }
+    try { std.json.decode<ProjectConfig>(text)? } catch {
+        std.json.Bad { .. } => fail CliError { status: 0u16, code: "BadConfig", message: "cannot parse $p" }
+    }
+}
+
+pub fn save_project_config(dir: str, cfg: ProjectConfig) -> () needs { std.sys.Fs } fails { CliError } {
+    let text = std.json.encode_pretty(cfg)
+    let target = path_join(dir, PROJECT_CONFIG_FILE)
+    try { std.sys.Fs.write(target, std.bytes.of_str("$text\n"))? } catch {
+        std.sys.IoError { path, .. } => fail io_cli("write", path)
+    }
+}
+
+pub fn require_auth(cfg: Config) -> Credentials fails { CliError } {
+    if cfg.server.is_empty() {
+        fail CliError {
+            status: 0u16
+            code: "NoServer"
+            message: "no server configured: run `spaces login --server <url> --key <api-key>`"
+        }
+    }
+    if cfg.api_key.is_empty() {
+        fail CliError {
+            status: 0u16
+            code: "NoKey"
+            message: "no API key configured: run `spaces login` or set SPACES_API_KEY"
+        }
+    }
+    Credentials { server: cfg.server.clone(), key: cfg.api_key.clone() }
+}
+
+priv fn io_cli(op: str, path: str) -> CliError {
+    CliError { status: 0u16, code: "IoError", message: "$op failed: $path" }
+}

@@ -1,0 +1,596 @@
+/// Command implementations for the /api/v1 management API and deployment protocol.
+namespace spaces_blood_cli
+
+const VERSION_TEXT: str = "spaces-blood-cli 0.1.0"
+
+priv fn usage_text() -> str {
+    """
+spaces-blood-cli — Blood client for Spaces
+
+Usage:
+  spaces-blood-cli login [--server URL] [--key KEY | --key-stdin]
+  spaces-blood-cli workspaces list [--json]
+  spaces-blood-cli projects list [--workspace ID] [--q QUERY] [--json]
+  spaces-blood-cli init --project SLUG [--dir DIR] [--workspace ID] [--create] [--force]
+  spaces-blood-cli deploy [DIR] [--project SLUG | --workspace ID] [--draft] [--dry-run] [--mode sync|patch] [--retries N] [--json]
+  spaces-blood-cli diff [DIR] [--project SLUG] [--from SNAP --to SNAP] [--json]
+  spaces-blood-cli snapshot create [--project SLUG] [--description TEXT] [--json]
+  spaces-blood-cli rollback [--project SLUG] [--deployment ID] [--json]
+  spaces-blood-cli share create --project SLUG [--label TEXT] [--password TEXT] [--expires-at RFC3339]
+  spaces-blood-cli preview [--project SLUG] [--json]
+  spaces-blood-cli publish [--project SLUG] [--confirm-classification] [--json]
+  spaces-blood-cli unpublish [--project SLUG] [--json]
+  spaces-blood-cli live-preview [--project SLUG] [--json]
+  spaces-blood-cli version | --version | --help
+
+Config: ~/.config/spaces/config.json (or SPACES_CONFIG), env SPACES_SERVER / SPACES_API_KEY.
+"""
+}
+
+priv fn out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+}
+
+priv fn err(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+/// Go's changeOps breakdown for snapshot-diff text output.
+priv fn change_ops(changes: [PreviewChange]) -> str {
+    let create: u64 = count_ops(changes, "create")
+    let update: u64 = count_ops(changes, "update")
+    let delete: u64 = count_ops(changes, "delete")
+    let parts = Vec.new<str>()
+    if create > 0u64 { parts.push("$create create") }
+    if update > 0u64 { parts.push("$update update") }
+    if delete > 0u64 { parts.push("$delete delete") }
+    std.text.join(parts, ", ")
+}
+
+priv fn count_ops(changes: [PreviewChange], op: str) -> u64 {
+    let n: u64 = 0u64
+    for ch in changes { if ch.operation == op { n += 1u64 } }
+    n
+}
+
+/// Wraps HTTP 409 with the reconcile hint used by Go's wrapConflict.
+priv fn conflict_err(e: CliError) -> CliError {
+    if e.status == 409u16 {
+        CliError {
+            status: 409u16
+            code: "Conflict"
+            message: "conflict: remote state changed; re-run `spaces-blood-cli deploy` to reconcile: ${e.message}"
+        }
+    } else { e }
+}
+
+const MAX_KEY_STDIN_BYTES: u64 = 8192u64
+
+/// Reads one line from stdin, bounded to 8192 bytes like Go's `--key-stdin`.
+priv fn read_stdin_line() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let room = MAX_KEY_STDIN_BYTES - buf.len()
+        if room == 0u64 { break }
+        let before = buf.len()
+        let n = std.sys.Stdio.read_in_max(mut buf, room)?
+        if n == 0u64 { break }
+        if buf.byte(before + n - 1u64) == '\n' { break }
+    }
+    std.text.trim(std.bytes.Bytes.into_str_lossy(move buf))
+}
+
+priv fn resolve_project(c: Client, project: str, workspace: str, local: ProjectConfig) -> Project needs { http.Client, std.sys.Clock } fails { CliError } {
+    let want = if project.is_empty() { local.project.clone() } else { project.clone() }
+    let ws = if workspace.is_empty() { local.workspace.clone() } else { workspace.clone() }
+    if want.is_empty() {
+        fail CliError { status: 0u16, code: "NoProject", message: "no project specified: use --project <slug> or run `spaces init`" }
+    }
+    if want.starts_with("prj_") {
+        let pr = get_project(c, want)?
+        if !ws.is_empty() && pr.workspace_id != ws {
+            fail CliError {
+                status: 0u16, code: "WrongWorkspace"
+                message: "project ${want} belongs to workspace ${pr.workspace_id}, not $ws"
+            }
+        }
+        return pr
+    }
+    let projects = list_projects(c, ws, "")?
+    for pr in projects {
+        if pr.slug == want { return pr.clone() }
+    }
+    for pr in projects {
+        if std.text.lower(pr.slug) == std.text.lower(want) { return pr.clone() }
+    }
+    let hint = if ws.is_empty() { "" } else { " in workspace $ws" }
+    fail CliError { status: 0u16, code: "NotFound", message: "project \"$want\" not found$hint" }
+}
+
+/// login [--server URL] [--key KEY | --key-stdin]
+pub fn cmd_login(args: [str], cfg: Config) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["key-stdin"], ["server", "key"])?
+    let srv = trim_server(opt_str(opts, "server", cfg.server))
+    if srv.is_empty() { err("spaces-blood-cli: --server is required"); return 1u8 }
+    let key_flag = opt_str(opts, "key", "")
+    if !key_flag.is_empty() && !opt_bool(opts, "key-stdin") {
+        err("warning: --key passes a secret via argv; prefer --key-stdin or SPACES_API_KEY")
+    }
+    let secret = if opt_bool(opts, "key-stdin") {
+        read_stdin_line()?
+    } else if !key_flag.is_empty() {
+        key_flag
+    } else {
+        match std.sys.Env.var("SPACES_API_KEY") {
+            .Some(v) => v
+            .None => {
+                err("API key: ")
+                read_stdin_line()?
+            }
+        }
+    }
+    if secret.is_empty() { err("spaces-blood-cli: empty API key"); return 1u8 }
+    let c = Client { server: srv.clone(), key: secret.clone(), retries: 0u64 }
+    let auth = try auth_me(c)
+    match auth {
+        .Err(CliError { .. }) => { err("spaces-blood-cli: authentication failed"); return 1u8 }
+        .Ok(_) => {}
+    }
+    let saved = save_config(Config { server: srv.clone(), api_key: secret })?
+    err("logged in at $srv")
+    err("credentials saved to $saved (mode 0600)")
+    0u8
+}
+
+/// workspaces list [--json]
+pub fn cmd_workspaces(args: [str], creds: Credentials) -> u8 needs { std.sys.Stdio, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], [])?
+    let ws = list_workspaces(new_client(creds))?
+    if opt_bool(opts, "json") {
+        out("${std.json.encode_pretty(ws)}\n")?
+        return 0u8
+    }
+    out("id                  name                       base_domain              classification_policy security_profile\n")?
+    for w in ws {
+        out("${w.id}  ${w.name}  ${w.base_domain}  ${w.classification_policy}  ${w.security_profile}\n")?
+    }
+    0u8
+}
+
+/// projects list [--workspace ID] [--q QUERY] [--json]
+pub fn cmd_projects(args: [str], creds: Credentials) -> u8 needs { std.sys.Stdio, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], ["workspace", "q"])?
+    let prs = list_projects(new_client(creds), opt_str(opts, "workspace", ""), opt_str(opts, "q", ""))?
+    if opt_bool(opts, "json") {
+        out("${std.json.encode_pretty(prs)}\n")?
+        return 0u8
+    }
+    for p in prs {
+        out("${p.id}  ${p.slug}  ${p.workspace_id}  rev=${p.current_revision}  ${p.publish_url}\n")?
+    }
+    0u8
+}
+
+/// init --project SLUG [--dir DIR] [--workspace ID] [--create] [--force]
+pub fn cmd_init(args: [str], cfg: Config) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError } {
+    let opts = parse_args(args, ["force", "create"], ["dir", "project", "workspace", "mode", "deploy-dir", "server", "title", "classification"])?
+    let project = opt_str(opts, "project", "")
+    let mode = opt_str(opts, "mode", "sync")
+    if mode != "sync" && mode != "patch" {
+        err("spaces-blood-cli: invalid mode \"$mode\"")
+        return 1u8
+    }
+    let dir = opt_str(opts, "dir", ".")
+    let target = path_join(dir, PROJECT_CONFIG_FILE)
+    let exists = try { std.sys.Fs.exists(target)? } catch {
+        std.sys.IoError { .. } => fail io_cli("stat", target)
+    }
+    if exists && !opt_bool(opts, "force") {
+        err("spaces-blood-cli: $target already exists (use --force to overwrite)")
+        return 1u8
+    }
+    if project.is_empty() { err("spaces-blood-cli: --project is required"); return 1u8 }
+    if opt_bool(opts, "create") {
+        let workspace = opt_str(opts, "workspace", "")
+        if workspace.is_empty() { err("spaces-blood-cli: --workspace is required with --create"); return 1u8 }
+        let input = CreateProjectInput {
+            workspace_id: workspace
+            slug: project.clone()
+            title: opt_str(opts, "title", "")
+            classification: opt_str(opts, "classification", "")
+        }
+        let pr = create_project(new_client(require_auth(cfg)?), input)?
+        err("created project ${pr.slug} (${pr.id})")
+    }
+    let local = ProjectConfig {
+        server: trim_server(opt_str(opts, "server", cfg.server))
+        project
+        workspace: opt_str(opts, "workspace", "")
+        mode
+        dir: opt_str(opts, "deploy-dir", "")
+    }
+    save_project_config(dir, local)?
+    err("wrote $target (project ${local.project}, workspace ${local.workspace})")
+    0u8
+}
+
+/// diff [DIR] [--project SLUG] [--from SNAP --to SNAP] [--json]
+pub fn cmd_diff(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], ["project", "workspace", "from", "to"])?
+    let c = new_client(creds)
+    let local = load_project_config(".")?
+    if !local.server.is_empty() && local.server != c.server {
+        err("warning: .spaces.json server ${local.server} differs from configured server ${c.server}; using configured server")
+    }
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let from = opt_str(opts, "from", "")
+    let to = opt_str(opts, "to", "")
+    if !from.is_empty() || !to.is_empty() {
+        if from.is_empty() || to.is_empty() {
+            fail CliError { status: 0u16, code: "BadFlag", message: "--from and --to must be given together" }
+        }
+        let sd = snapshot_diff(c, pr.id, from, to)?
+        if opt_bool(opts, "json") {
+            out("${std.json.encode_pretty(SnapshotDiffJSON { diff: sd.diff, changes: sd.changes })}\n")?
+        } else {
+            out(sd.diff)?
+            out("changes: ${sd.changes.len()} (${change_ops(sd.changes.view_of())})\n")?
+        }
+        return 0u8
+    }
+    let dir = pos_at(opts, 0u64)
+    if dir.is_empty() { dir = local.dir.clone() }
+    if dir.is_empty() {
+        if std.sys.Fs.exists("dist")? { dir = "dist" } else { dir = "." }
+    }
+    let local_m = walk_manifest(dir)?
+    let remote = list_files(c, pr.id)?
+    let (added, modified, deleted) = compare(remote.view_of(), local_m.view_of())
+    if opt_bool(opts, "json") {
+        let j = DiffOutput { project: pr.slug, dir, added, modified, deleted }
+        out("${std.json.encode_pretty(j)}\n")?
+    } else {
+        out("diff ${pr.slug} (${pr.id}) vs $dir\n")?
+        for e in added { out("+ ${e.path} (${e.size} bytes, ${e.sha256[0..16]})\n")? }
+        for e in modified { out("~ ${e.path} (${e.size} bytes, ${e.sha256[0..16]})\n")? }
+        for e in deleted { out("- ${e.path} (${e.size} bytes)\n")? }
+        if added.len() + modified.len() + deleted.len() == 0u64 { out("no differences\n")? }
+    }
+    0u8
+}
+
+/// snapshot create [--project SLUG] [--description TEXT] [--json]
+pub fn cmd_snapshot_create(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], ["project", "workspace", "description"])?
+    let local = load_project_config(".")?
+    let c = new_client(creds)
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let out_snap = create_snapshot(c, pr.id, opt_str(opts, "description", ""))?
+    if opt_bool(opts, "json") {
+        let j = SnapshotCreateJSON { snapshot: out_snap.snapshot, created: out_snap.created }
+        out("${std.json.encode_pretty(j)}\n")?
+    } else if !out_snap.created {
+        out("no snapshot created (manifest unchanged)\n")?
+    } else {
+        out("snapshot ${out_snap.snapshot.id} created for ${pr.slug} (hash ${out_snap.snapshot.manifest_hash})\n")?
+    }
+    0u8
+}
+
+/// rollback [--project SLUG] [--deployment ID] [--json]
+pub fn cmd_rollback(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], ["project", "workspace", "deployment"])?
+    let local = load_project_config(".")?
+    let c = new_client(creds)
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let dep_id = opt_str(opts, "deployment", "")
+    if dep_id.is_empty() {
+        let deps = list_deployments(c, pr.id)?
+        for d in deps {
+            if d.active { dep_id = d.id.clone(); break }
+        }
+        if dep_id.is_empty() {
+            fail CliError { status: 0u16, code: "NoActive", message: "no active deployment for ${pr.slug}" }
+        }
+    }
+    let dep = rollback_deployment(c, dep_id)?
+    if opt_bool(opts, "json") {
+        out("${std.json.encode_pretty(dep)}\n")?
+    } else {
+        out("rolled back to deployment ${dep.id} (${dep.publish_url})\n")?
+    }
+    0u8
+}
+
+/// share create --project SLUG [--label TEXT] [--password TEXT] [--expires-at RFC3339]
+pub fn cmd_share_create(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json", "confirm-classification"], [
+            "project", "workspace", "label", "password", "expires-at", "snapshot", "deployment", "email"
+        ])?
+    let local = load_project_config(".")?
+    let c = new_client(creds)
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let sh = create_share(c, ShareOptions {
+        project_id: pr.id.clone()
+        label: opt_str(opts, "label", "")
+        password: opt_str(opts, "password", "")
+        expires_at: opt_str(opts, "expires-at", "")
+        snapshot_id: opt_str(opts, "snapshot", "")
+        deployment_id: opt_str(opts, "deployment", "")
+        email: opt_str(opts, "email", "")
+        confirm_classification: opt_bool(opts, "confirm-classification")
+    })?
+    let share_url = ""
+    if !sh.token.is_empty() {
+        let ws = try { get_workspace(c, pr.workspace_id)? } catch {
+            CliError { status: 404, .. } => Workspace.default()
+            e => fail e
+        }
+        if !ws.share_host.is_empty() {
+            share_url = "https://${ws.share_host}/share/${sh.token}/"
+        }
+    }
+    if opt_bool(opts, "json") {
+        let j = ShareCreateJSON { id: sh.id, token: sh.token, url: share_url, expires_at: sh.expires_at }
+        out("${std.json.encode_pretty(j)}\n")?
+    } else {
+        out("share ${sh.id} created for ${pr.slug}\n")?
+        if !share_url.is_empty() {
+            out("url: $share_url\n")?
+        } else if !sh.token.is_empty() {
+            out("token: ${sh.token}\n")?
+        }
+        out("note: share token is shown only once; store it securely\n")?
+    }
+    0u8
+}
+
+/// preview [--project SLUG] [--workspace ID] [--json]
+pub fn cmd_preview(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], ["project", "workspace"])?
+    let local = load_project_config(".")?
+    let c = new_client(creds)
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let pv = create_preview(c, pr.id)?
+    if opt_bool(opts, "json") {
+        out("${std.json.encode_pretty(pv)}\n")?
+    } else {
+        if !pv.url.is_empty() { out("preview: ${pv.url}\n")? }
+        else if !pv.token.is_empty() { out("token: ${pv.token}\n")? }
+        out("note: preview token is shown only once; store it securely\n")?
+    }
+    0u8
+}
+
+/// publish [--project SLUG] [--confirm-classification] [--json]
+pub fn cmd_publish(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json", "confirm-classification"], ["project", "workspace"])?
+    let local = load_project_config(".")?
+    let c = new_client(creds)
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let res = publish_project(c, pr.id, pr.slug, opt_bool(opts, "confirm-classification"))?
+    if opt_bool(opts, "json") {
+        out("${std.json.encode_pretty(res)}\n")?
+    } else {
+        out("published: ${res.deployment.publish_url}\n")?
+    }
+    0u8
+}
+
+/// unpublish [--project SLUG] [--json]
+pub fn cmd_unpublish(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], ["project", "workspace"])?
+    let local = load_project_config(".")?
+    let c = new_client(creds)
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let n = unpublish_project(c, pr.id)?
+    if opt_bool(opts, "json") {
+        out("{\"unpublished\": $n}\n")?
+    } else {
+        out("unpublished $n deployment(s) for ${pr.slug}\n")?
+    }
+    0u8
+}
+
+/// live-preview [--project SLUG] [--json] (POST /api/v1/projects/{id}/live-preview)
+pub fn cmd_live_preview(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], ["project", "workspace"])?
+    let local = load_project_config(".")?
+    let c = new_client(creds)
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let lp = try {
+        create_live_preview(c, pr.id)?
+    } catch {
+        e => if e.status == 404u16 {
+            fail CliError {
+                status: 404u16
+                code: "Unsupported"
+                message: "live-preview is not available on this server (POST /api/v1/projects/{id}/live-preview returned 404)"
+            }
+        } else {
+            fail e
+        }
+    }
+    if opt_bool(opts, "json") {
+        out("${std.json.encode_pretty(lp)}\n")?
+    } else {
+        if !lp.url.is_empty() { out("live-preview: ${lp.url}\n")? }
+        else if !lp.token.is_empty() { out("token: ${lp.token}\n")? }
+        out("note: live-preview token is shown only once; store it securely\n")?
+    }
+    0u8
+}
+
+const MAX_UPLOAD_BYTES: u64 = 67_108_864u64
+
+priv fn file_input(e: FileEntry) -> FileInput {
+    FileInput { path: e.path.clone(), sha256: e.sha256.clone(), size: e.size, mime: e.mime.clone(), delete: false, base_sha256: "" }
+}
+
+/// Reads a local file bounded to MAX_UPLOAD_BYTES (pkg/http buffers the PUT body).
+priv fn read_upload(dir: str, rel: str) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
+    let full = path_join(dir, rel)
+    let buf = try { std.sys.Fs.read_regular_bounded(full, MAX_UPLOAD_BYTES)? } catch {
+        std.sys.IoError { .. } => fail io_cli("read", full)
+    }
+    if buf.len() >= MAX_UPLOAD_BYTES {
+        fail CliError { status: 0u16, code: "TooLarge", message: "$full exceeds upload limit of $MAX_UPLOAD_BYTES bytes" }
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// Uploads a single blob with fresh single-use sessions on retry. Returns true if reused.
+/// The outer loop owns retries; inner client calls have retries=0 (as in Go's uploadBlob)
+/// so total attempts are exactly c.retries + 1, never compound (N+1)^2.
+priv fn upload_blob(c: Client, dir: str, project_id: str, fe: FileEntry) -> bool needs { std.sys.Fs, http.Client, std.sys.Clock } fails { CliError } {
+    let inner = Client { server: c.server.clone(), key: c.key.clone(), retries: 0u64 }
+    let attempt: u64 = 0u64
+    loop {
+        let outcome: Result<bool, CliError> = try {
+            let sess = create_upload_session(inner, project_id, fe)?
+            if sess.reuse_blob { return true }
+            let data = read_upload(dir, fe.path)?
+            let _ = put_blob(inner, sess.upload_url, fe, data)?
+            false
+        }
+        match outcome {
+            .Ok(reused) => return reused
+            .Err(e) => {
+                // Local I/O errors (status 0) and 4xx except 429 are not transient.
+                let non_retryable = e.status == 0u16 ||
+                    (e.status >= 400u16 && e.status != 429u16 && e.status < 500u16)
+                if non_retryable || attempt >= c.retries { fail e }
+                std.time.sleep(std.time.millis(backoff_ms(attempt)))
+                attempt += 1u64
+            }
+        }
+    }
+}
+
+/// deploy [DIR] [--project SLUG] [--workspace ID] [--draft] [--dry-run] [--mode sync|patch]
+pub fn cmd_deploy(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["draft", "dry-run", "confirm-classification", "verbose", "json"], [
+            "project", "workspace", "mode", "retries"
+        ])?
+    let local = load_project_config(".")?
+    if !local.server.is_empty() && local.server != creds.server {
+        err("warning: .spaces.json server ${local.server} differs from configured server ${creds.server}; using configured server")
+    }
+    let c = new_client(creds)
+    c.retries = opt_u64(opts, "retries", 3u64)?
+    let mode = if opt_str(opts, "mode", "").is_empty() { local.mode.clone() } else { opt_str(opts, "mode", "") }
+    let mode = if mode.is_empty() { "sync" } else { mode }
+    if mode != "sync" && mode != "patch" {
+        fail CliError { status: 0u16, code: "BadFlag", message: "invalid mode \"$mode\": must be sync or patch" }
+    }
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let base_revision = "${pr.current_revision}"
+    let dir = pos_at(opts, 0u64)
+    if dir.is_empty() { dir = local.dir.clone() }
+    if dir.is_empty() { dir = "." }
+    err("scanning $dir")
+    let manifest = walk_manifest(dir)?
+    let hash = manifest_hash(manifest)
+    err("manifest: ${manifest.len()} files, ${total_bytes(manifest.view_of())} bytes, hash ${hash[0..16]}")
+    let remote = list_files(c, pr.id)?
+    let (added, modified, deleted) = compare(remote.view_of(), manifest.view_of())
+    let dry_run = opt_bool(opts, "dry-run")
+    let draft = opt_bool(opts, "draft")
+    let uploaded: u64 = 0u64
+    let reused: u64 = 0u64
+    let revision: u64 = pr.current_revision
+    let changes = ChangeStats { added: 0u64, modified: 0u64, deleted: 0u64, bytes: 0u64 }
+    let published: Option<Deployment> = Option<Deployment>.None
+    if !dry_run {
+        err("checking missing blobs")
+        let missing = missing_blobs(c, pr.id, manifest)?
+        for mb in missing {
+            let fe = match find_entry(manifest.view_of(), mb.path) {
+                .Some(e) => e
+                .None => fail CliError {
+                    status: 0u16, code: "UnknownPath", message: "server requested unknown local path \"${mb.path}\""
+                }
+            }
+            if fe.sha256 != mb.sha256 {
+                fail CliError {
+                    status: 0u16, code: "HashMismatch"
+                    message: "hash mismatch for ${mb.path}: local ${fe.sha256}, server expected ${mb.sha256}"
+                }
+            }
+            err("uploading ${fe.path} (${fe.size} bytes)")
+            let was_reused = try {
+                upload_blob(c, dir, pr.id, fe)?
+            } catch {
+                e => fail conflict_err(e)
+            }
+            if was_reused { reused += 1u64 } else { uploaded += 1u64 }
+        }
+        let inputs = if mode == "sync" {
+            let v = Vec.new<FileInput>()
+            for e in manifest.view_of() { v.push(file_input(e)) }
+            v
+        } else {
+            let v = Vec.new<FileInput>()
+            for e in added.view_of() { v.push(file_input(e)) }
+            for e in modified.view_of() { v.push(file_input(e)) }
+            for e in deleted.view_of() {
+                v.push(FileInput { path: e.path.clone(), sha256: "", size: 0u64, mime: "", delete: true, base_sha256: "" })
+            }
+            v
+        }
+        err("committing manifest (mode=$mode)")
+        let written = try {
+            write_files(c, pr.id, mode, base_revision, inputs)?
+        } catch {
+            e => fail conflict_err(e)
+        }
+        revision = written.revision
+        changes = written.changes
+        if !draft {
+            err("publishing")
+            let pub_out = try {
+                publish_project(c, pr.id, pr.slug, opt_bool(opts, "confirm-classification"))?
+            } catch {
+                e => fail conflict_err(e)
+            }
+            published = Option<Deployment>.Some(pub_out.deployment)
+        }
+    }
+    let summary = DeploySummary {
+        project: pr
+        mode
+        dry_run
+        draft
+        manifest
+        added: added.len()
+        modified: modified.len()
+        deleted: deleted.len()
+        uploaded
+        reused
+        revision
+        changes
+        published
+    }
+    if opt_bool(opts, "json") {
+        out("${std.json.encode_pretty(summary)}\n")?
+    } else if !dry_run {
+        out("deployed ${summary.project.slug}: ${summary.manifest.len()} files, revision $revision (+${summary.added} ~${summary.modified} -${summary.deleted}, uploaded $uploaded, reused $reused)\n")?
+        match summary.published {
+            .Some(d) => out("published: ${d.publish_url}\n")?
+            .None => out("draft: not published\n")?
+        }
+    } else {
+        out("dry-run: ${summary.project.slug} (${summary.project.id}) -> ${summary.project.workspace_id} [${summary.mode}]\n")?
+        out("local: ${summary.manifest.len()} files, ${total_bytes(summary.manifest.view_of())} bytes, manifest $hash\n")?
+        out("changes: +${summary.added} added, ~${summary.modified} modified, -${summary.deleted} deleted\n")?
+        if opt_bool(opts, "verbose") {
+            for e in added.view_of() { out("  + ${e.path} (${e.size} bytes, sha256:${e.sha256})\n")? }
+            for e in modified.view_of() { out("  ~ ${e.path} (${e.size} bytes, sha256:${e.sha256})\n")? }
+            for e in deleted.view_of() { out("  - ${e.path} (${e.size} bytes)\n")? }
+        }
+        if draft { out("publish: skipped (--draft)\n")? }
+        else { out("publish: would publish slug \"${summary.project.slug}\"\n")? }
+        out("dry-run: no changes made\n")?
+    }
+    0u8
+}

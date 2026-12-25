@@ -1,0 +1,352 @@
+/// Spaces management REST client over pkg/http (TLS via pkg/tls / http.ClientFetch).
+/// Never logs or prints credentials; API keys are only sent as Bearer headers.
+namespace spaces_blood_cli
+
+priv const API_PREFIX: str = "/api/v1"
+const HTTP_TIMEOUT: http.ClientTimeout = http.ClientTimeout {
+    connect_ms: 10_000u64
+    headers_ms: 30_000u64
+    total_ms: 120_000u64
+    idle_ms: 30_000u64
+}
+
+pub struct Client {
+    pub server: str
+    pub key: str
+    pub retries: u64
+}
+
+pub fn new_client(creds: Credentials) -> Client {
+    Client { server: trim_server(creds.server), key: creds.key.clone(), retries: 3u64 }
+}
+
+/// Percent-encodes a path segment (IDs in the Spaces API are opaque strings).
+priv fn escape_path(s: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
+priv fn api_url(c: Client, path: str) -> str {
+    "${c.server}$API_PREFIX$path"
+}
+
+/// Resolves relative upload URLs against the configured origin.
+priv fn resolve_url(c: Client, raw: str) -> str {
+    if raw.starts_with("https://") || raw.starts_with("http://") { return raw.clone() }
+    if raw.starts_with("/") { return "${c.server}$raw" }
+    raw.clone()
+}
+
+priv fn is_retryable_status(status: u16) -> bool {
+    status == 429u16 || status >= 500u16
+}
+
+/// Formats a structured API error envelope (status, code, message).
+priv fn parse_api_error(status: u16, payload: Vec<u8>) -> CliError {
+    let text = std.text.from_utf8_lossy(payload.view_of())
+    let code = http.status_error_code(status)
+    let message = redact_secrets(std.text.trim(text))
+    let cur = std.json.Cursor.new(payload.view_of())
+    let err = try { cur.field("error")? } catch {
+        std.json.Bad { .. } => return CliError { status, code, message }
+    }
+    let final_code = redact_secrets(err.str_or("code", code) ?? code)
+    let final_message = redact_secrets(err.str_or("message", message) ?? message)
+    CliError { status, code: final_code, message: final_message }
+}
+
+priv fn redact_delim(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '"' || b == '\'' || b == ')' || b == ','
+}
+
+/// Strips every URL query string (including `?token=`) and Bearer value from error
+/// text so single-use upload tokens and API keys never reach stderr or logs.
+priv fn redact_secrets(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == '?' && i + 1u64 < s.len() && !redact_delim(s.byte(i + 1u64)) {
+            let j = i + 1u64
+            while j < s.len() && !redact_delim(s.byte(j)) { j += 1u64 }
+            out.push_str("?<redacted>")
+            i = j
+        } else if is_bearer_at(s, i) {
+            let j = i + 7u64
+            while j < s.len() && !redact_delim(s.byte(j)) { j += 1u64 }
+            out.push_str("Bearer <redacted>")
+            i = j
+        } else {
+            out.push_byte(s.byte(i))
+            i += 1u64
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Allocation-free, UTF-8-safe ASCII case-insensitive "Bearer " prefix check.
+priv fn is_bearer_at(s: str, at: u64) -> bool {
+    let pat: [u8; 7] = b"Bearer "
+    if at + pat.len() > s.len() { return false }
+    let k: u64 = 0u64
+    while k < pat.len() {
+        if std.text.ascii_lower(s.byte(at + k)) != std.text.ascii_lower(pat[k]) { return false }
+        k += 1u64
+    }
+    true
+}
+
+/// Exponential backoff in milliseconds, shared by all retry loops.
+priv fn backoff_ms(attempt: u64) -> i64 {
+    let shift = if attempt >= 4u64 { 4u64 } else { attempt }
+    (100u64 << shift).to_i64()
+}
+
+/// Performs one HTTP exchange without retries.
+priv fn once(req: http.ClientRequest) -> (u16, Vec<u8>) needs { http.Client } fails { CliError } {
+    let response = try {
+        http.Client.execute(req)?
+    } catch {
+        http.ClientError.Request { kind, .. } => fail CliError {
+            status: 0u16, code: "Transport", message: redact_secrets("$kind")
+        }
+        http.ClientError.Response { status, body, .. } => fail parse_api_error(status, body)
+    }
+    (response.status, response.body)
+}
+
+priv struct RequestSpec {
+    pub method: http.Method
+    pub url: str
+    pub json_body: Option<str>
+    pub binary_body: Option<Vec<u8>>
+    pub auth: bool
+}
+
+/// Shared retry loop for transient transport errors, 429 and 5xx.
+priv fn with_retries(c: Client, spec: RequestSpec) -> (u16, Vec<u8>) needs { http.Client, std.sys.Clock } fails { CliError } {
+    let attempt: u64 = 0u64
+    loop {
+        let outcome: Result<(u16, Vec<u8>), CliError> = try {
+            let req = build_request(c, spec)?
+            let (status, payload) = once(req)?
+            if is_retryable_status(status) { fail parse_api_error(status, payload) }
+            (status, payload)
+        }
+        match outcome {
+            .Ok(ok) => return ok
+            .Err(err) => {
+                let retryable = err.status == 0u16 || is_retryable_status(err.status)
+                if attempt >= c.retries || !retryable { fail err }
+                std.time.sleep(std.time.millis(backoff_ms(attempt)))
+                attempt += 1u64
+            }
+        }
+    }
+}
+
+priv fn build_request(c: Client, spec: RequestSpec) -> http.ClientRequest fails { CliError } {
+    let base = http.ClientRequest.new(spec.method, spec.url).with_timeout(HTTP_TIMEOUT)
+    let authed = if spec.auth {
+        try {
+            base.with_bearer(c.key)?
+        } catch {
+            http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => fail CliError {
+                status: 0u16, code: "BadHeader", message: "invalid Authorization header"
+            }
+        }
+    } else {
+        base
+    }
+    let with_json = match spec.json_body {
+        .Some(text) => authed.with_json_body(text)
+        .None => authed
+    }
+    let with_binary = match spec.binary_body {
+        .Some(data) => with_json.with_bytes_body(data.clone())
+        .None => with_json
+    }
+    try {
+        with_binary.with_header("Accept", "application/json")?
+    } catch {
+        http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } => fail CliError {
+            status: 0u16, code: "BadHeader", message: "invalid Accept header"
+        }
+    }
+}
+
+/// JSON request with bounded retries.
+priv fn send_json(c: Client, method: http.Method, url: str, body: Option<str>, auth: bool) -> (u16, Vec<u8>) needs { http.Client, std.sys.Clock } fails { CliError } {
+    with_retries(c, RequestSpec {
+        method, url: url.clone(), json_body: body.clone(), binary_body: Option<Vec<u8>>.None, auth
+    })?
+}
+
+/// Binary PUT for a single-use upload token (no Authorization header is sent).
+priv fn send_binary(c: Client, url: str, data: Vec<u8>) -> (u16, Vec<u8>) needs { http.Client, std.sys.Clock } fails { CliError } {
+    with_retries(c, RequestSpec {
+        method: .Put, url: url.clone(), json_body: Option<str>.None, binary_body: Option<Vec<u8>>.Some(data.clone()), auth: false
+    })?
+}
+
+/// JSON API call returning a typed response.
+priv fn call_json<T: std.Json>(c: Client, method: http.Method, path: str, input: str) -> T needs { http.Client, std.sys.Clock } fails { CliError } {
+    let body: Option<str> = if input.is_empty() { Option<str>.None } else { Option<str>.Some(input.clone()) }
+    let (status, payload) = send_json(c, method, api_url(c, path), body, true)?
+    if status < 200u16 || status >= 300u16 {
+        fail parse_api_error(status, payload)
+    }
+    let text = std.text.from_utf8_lossy(payload.view_of())
+    try {
+        std.json.decode<T>(text)?
+    } catch {
+        std.json.Bad { .. } => fail CliError {
+            status, code: "BadResponse", message: "invalid JSON response from $path"
+        }
+    }
+}
+
+/// GET returning a typed JSON response.
+priv fn get_json<T: std.Json>(c: Client, path: str) -> T needs { http.Client, std.sys.Clock } fails { CliError } {
+    call_json<T>(c, .Get, path, "")?
+}
+
+/// Uploads a blob to a single-use URL and validates the returned hash.
+priv fn put_blob(c: Client, upload_url: str, entry: FileEntry, data: Vec<u8>) -> UploadSession needs { http.Client, std.sys.Clock } fails { CliError } {
+    let (status, payload) = send_binary(c, resolve_url(c, upload_url), data)?
+    if status < 200u16 || status >= 300u16 {
+        fail parse_api_error(status, payload)
+    }
+    let text = std.text.from_utf8_lossy(payload.view_of())
+    let sess = try {
+        std.json.decode<UploadSession>(text)?
+    } catch {
+        std.json.Bad { .. } => fail CliError {
+            status, code: "BadResponse", message: "invalid JSON upload response"
+        }
+    }
+    if !sess.blob_sha256.is_empty() && sess.blob_sha256 != entry.sha256 {
+        fail CliError {
+            status: 0u16
+            code: "HashMismatch"
+            message: "upload hash mismatch for ${entry.path}: server ${sess.blob_sha256}, local ${entry.sha256}"
+        }
+    }
+    sess
+}
+
+// ---- REST endpoints (/api/v1) ----
+
+pub fn auth_me(c: Client) -> std.json.Value needs { http.Client, std.sys.Clock } fails { CliError } {
+    let (status, payload) = send_json(c, .Get, "${c.server}/auth/me", Option<str>.None, true)?
+    if status < 200u16 || status >= 300u16 { fail parse_api_error(status, payload) }
+    try {
+        std.json.decode_value_bytes(payload.view_of(), std.json.MAX_DEPTH)?
+    } catch {
+        std.json.Bad { .. } => fail CliError {
+            status: status, code: "BadResponse", message: "invalid JSON response from /auth/me"
+        }
+    }
+}
+
+pub fn list_workspaces(c: Client) -> Vec<Workspace> needs { http.Client, std.sys.Clock } fails { CliError } {
+    get_json<Vec<Workspace>>(c, "/workspaces")?
+}
+
+pub fn get_workspace(c: Client, id: str) -> Workspace needs { http.Client, std.sys.Clock } fails { CliError } {
+    get_json<Workspace>(c, "/workspaces/${escape_path(id)}")?
+}
+
+pub fn list_projects(c: Client, workspace: str, query: str) -> Vec<Project> needs { http.Client, std.sys.Clock } fails { CliError } {
+    let query_str = "/projects?limit=200"
+    if !workspace.is_empty() {
+        query_str.push("&")
+        std.url.push_query(mut query_str, "workspace", workspace)
+    }
+    if !query.is_empty() {
+        query_str.push("&")
+        std.url.push_query(mut query_str, "q", query)
+    }
+    get_json<Vec<Project>>(c, query_str)?
+}
+
+pub fn get_project(c: Client, id: str) -> Project needs { http.Client, std.sys.Clock } fails { CliError } {
+    get_json<Project>(c, "/projects/${escape_path(id)}")?
+}
+
+pub fn create_project(c: Client, input: CreateProjectInput) -> Project needs { http.Client, std.sys.Clock } fails { CliError } {
+    call_json<Project>(c, .Post, "/projects", std.json.encode(input))?
+}
+
+pub fn list_files(c: Client, project_id: str) -> Vec<FileEntry> needs { http.Client, std.sys.Clock } fails { CliError } {
+    get_json<Vec<FileEntry>>(c, "/projects/${escape_path(project_id)}/files")?
+}
+
+pub fn missing_blobs(c: Client, project_id: str, manifest: Vec<FileEntry>) -> Vec<MissingBlob> needs { http.Client, std.sys.Clock } fails { CliError } {
+    let input = MissingBlobsInput { project_id: project_id.clone(), manifest: manifest.clone() }
+    call_json<Vec<MissingBlob>>(c, .Post, "/transfers/missing-blobs", std.json.encode(input))?
+}
+
+pub fn create_upload_session(c: Client, project_id: str, entry: FileEntry) -> UploadSession needs { http.Client, std.sys.Clock } fails { CliError } {
+    let input = UploadSessionInput {
+        project_id: project_id.clone()
+        path: entry.path.clone()
+        sha256: entry.sha256.clone()
+        size: entry.size
+    }
+    call_json<UploadSession>(c, .Post, "/transfers/upload-sessions", std.json.encode(input))?
+}
+
+pub fn complete_upload(c: Client, session_id: str) -> u64 needs { http.Client, std.sys.Clock } fails { CliError } {
+    let input = CompleteUploadInput { session_id: session_id.clone() }
+    let out = call_json<CompleteUploadOutput>(c, .Post, "/transfers/complete", std.json.encode(input))?
+    out.revision
+}
+
+pub fn write_files(c: Client, project_id: str, mode: str, base_revision: str, files: Vec<FileInput>) -> WriteFilesOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    let input = WriteFilesInput { mode: mode.clone(), base_revision: base_revision.clone(), files: files.clone() }
+    call_json<WriteFilesOutput>(c, .Put, "/projects/${escape_path(project_id)}/files", std.json.encode(input))?
+}
+
+pub fn publish_project(c: Client, project_id: str, slug: str, confirm: bool) -> PublishOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    let input = PublishInput { slug: slug.clone(), confirm_classification: confirm }
+    call_json<PublishOutput>(c, .Post, "/projects/${escape_path(project_id)}/publish", std.json.encode(input))?
+}
+
+pub fn unpublish_project(c: Client, project_id: str) -> u64 needs { http.Client, std.sys.Clock } fails { CliError } {
+    let out = call_json<UnpublishOutput>(c, .Post, "/projects/${escape_path(project_id)}/unpublish", "")?
+    out.unpublished
+}
+
+pub fn create_preview(c: Client, project_id: str) -> PreviewOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    call_json<PreviewOutput>(c, .Post, "/projects/${escape_path(project_id)}/preview", "")?
+}
+
+pub fn create_live_preview(c: Client, project_id: str) -> LivePreviewOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    call_json<LivePreviewOutput>(c, .Post, "/projects/${escape_path(project_id)}/live-preview", "")?
+}
+
+pub fn list_deployments(c: Client, project_id: str) -> Vec<Deployment> needs { http.Client, std.sys.Clock } fails { CliError } {
+    get_json<Vec<Deployment>>(c, "/projects/${escape_path(project_id)}/deployments")?
+}
+
+pub fn rollback_deployment(c: Client, deployment_id: str) -> Deployment needs { http.Client, std.sys.Clock } fails { CliError } {
+    call_json<Deployment>(c, .Post, "/deployments/${escape_path(deployment_id)}/rollback", "")?
+}
+
+pub fn create_snapshot(c: Client, project_id: str, description: str) -> CreateSnapshotOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    let input = SnapshotInput { description: description.clone() }
+    call_json<CreateSnapshotOutput>(c, .Post, "/projects/${escape_path(project_id)}/snapshots", std.json.encode(input))?
+}
+
+pub fn snapshot_diff(c: Client, project_id: str, from: str, to: str) -> SnapshotDiffOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    let query = "/projects/${escape_path(project_id)}/diff?"
+    std.url.push_query(mut query, "from", from)
+    query.push("&")
+    std.url.push_query(mut query, "to", to)
+    get_json<SnapshotDiffOutput>(c, query)?
+}
+
+pub fn create_share(c: Client, opts: ShareOptions) -> Share needs { http.Client, std.sys.Clock } fails { CliError } {
+    call_json<Share>(c, .Post, "/shares", std.json.encode(opts))?
+}

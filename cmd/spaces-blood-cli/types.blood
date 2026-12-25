@@ -1,0 +1,295 @@
+/// Domain types mirroring the Spaces management REST API (/api/v1).
+/// All JSON fields accept missing keys on decode (@std.Json(default)); `omit_empty`
+/// matches Go's `omitempty` on encode. Field order matches core.FileEntry.
+namespace spaces_blood_cli
+
+/// Stored credentials. APIKey is a secret and must never be printed or logged.
+@derive(std.Json, std.Default)
+pub struct Config {
+    @std.Json(default) pub server: str
+    @std.Json(default) pub api_key: str
+}
+
+/// Per-directory project binding written by `init` (.spaces.json).
+@derive(std.Json, std.Default)
+pub struct ProjectConfig {
+    @std.Json(omit_empty, default) pub server: str
+    @std.Json(default) pub project: str
+    @std.Json(omit_empty, default) pub workspace: str
+    @std.Json(omit_empty, default) pub mode: str
+    @std.Json(omit_empty, default) pub dir: str
+}
+
+/// One file in a manifest: relative slash path, SHA-256, size, MIME.
+@derive(std.Json, std.Default, Eq, Ord, Show)
+pub struct FileEntry {
+    @std.Json(default) pub path: str
+    @std.Json(default) pub sha256: str
+    @std.Json(default) pub size: u64
+    @std.Json(omit_empty, default) pub mime: str
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct Workspace {
+    @std.Json(default) pub id: str
+    @std.Json(default) pub name: str
+    @std.Json(rename: "base_domain", default) pub base_domain: str
+    @std.Json(rename: "publish_host", default) pub publish_host: str
+    @std.Json(rename: "share_host", default) pub share_host: str
+    @std.Json(rename: "classification_policy", default) pub classification_policy: str
+    @std.Json(rename: "security_profile", default) pub security_profile: str
+    @std.Json(rename: "created_at", default) pub created_at: str
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct Project {
+    @std.Json(default) pub id: str
+    @std.Json(default) pub workspace_id: str
+    @std.Json(default) pub slug: str
+    @std.Json(default) pub title: str
+    @std.Json(rename: "publish_domain", default) pub publish_domain: str
+    @std.Json(rename: "publish_url", default) pub publish_url: str
+    @std.Json(rename: "security_profile", default) pub security_profile: str
+    @std.Json(default) pub classification: str
+    @std.Json(rename: "current_revision", default) pub current_revision: u64
+    @std.Json(default) pub archived: bool
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct FileInput {
+    @std.Json(default) pub path: str
+    @std.Json(omit_empty, default) pub sha256: str
+    @std.Json(default) pub size: u64
+    @std.Json(omit_empty, default) pub mime: str
+    @std.Json(default) pub delete: bool
+    @std.Json(rename: "base_sha256", omit_empty, default) pub base_sha256: str
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct UploadSession {
+    @std.Json(default) pub id: str
+    @std.Json(default) pub path: str
+    @std.Json(rename: "upload_url", default) pub upload_url: str
+    @std.Json(rename: "reuse_blob", default) pub reuse_blob: bool
+    @std.Json(rename: "blob_sha256", default) pub blob_sha256: str
+    @std.Json(omit_empty, default) pub token: str
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct MissingBlob {
+    @std.Json(default) pub path: str
+    @std.Json(default) pub sha256: str
+    @std.Json(default) pub size: u64
+}
+
+@derive(std.Json, std.Default, Eq, Show, Copy)
+pub struct ChangeStats {
+    @std.Json(default) pub added: u64
+    @std.Json(default) pub modified: u64
+    @std.Json(default) pub deleted: u64
+    @std.Json(default) pub bytes: u64
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct Snapshot {
+    @std.Json(default) pub id: str
+    @std.Json(rename: "project_id", default) pub project_id: str
+    @std.Json(rename: "manifest_hash", default) pub manifest_hash: str
+    @std.Json(default) pub trigger: str
+    @std.Json(default) pub description: str
+    @std.Json(rename: "change_stats", default) pub change_stats: std.Map<str, u64>
+    @std.Json(default) pub protected: bool
+    @std.Json(rename: "created_at", default) pub created_at: str
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct Deployment {
+    @std.Json(default) pub id: str
+    @std.Json(rename: "project_id", default) pub project_id: str
+    @std.Json(rename: "snapshot_id", default) pub snapshot_id: str
+    @std.Json(default) pub slug: str
+    @std.Json(rename: "publish_url", default) pub publish_url: str
+    @std.Json(default) pub active: bool
+    @std.Json(rename: "created_at", default) pub created_at: str
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct Share {
+    @std.Json(default) pub id: str
+    @std.Json(rename: "project_id", default) pub project_id: str
+    @std.Json(omit_empty, default) pub token: str
+    @std.Json(rename: "expires_at", default) pub expires_at: str
+    @std.Json(rename: "snapshot_id", default) pub snapshot_id: str
+    @std.Json(rename: "deployment_id", default) pub deployment_id: str
+    @std.Json(default) pub label: str
+    @std.Json(rename: "created_at", default) pub created_at: str
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct ShareOptions {
+    @std.Json(rename: "project_id", default) pub project_id: str
+    @std.Json(default) pub label: str
+    @std.Json(omit_empty, default) pub password: str
+    @std.Json(rename: "expires_at", omit_empty, default) pub expires_at: str
+    @std.Json(rename: "snapshot_id", omit_empty, default) pub snapshot_id: str
+    @std.Json(rename: "deployment_id", omit_empty, default) pub deployment_id: str
+    @std.Json(omit_empty, default) pub email: str
+    @std.Json(rename: "confirm_classification", default) pub confirm_classification: bool
+}
+
+@derive(std.Json, std.Default, Eq, Show)
+pub struct PreviewChange {
+    @std.Json(default) pub path: str
+    @std.Json(rename: "before_sha256", omit_empty, default) pub before_sha256: str
+    @std.Json(rename: "after_sha256", omit_empty, default) pub after_sha256: str
+    @std.Json(rename: "before_size", default) pub before_size: u64
+    @std.Json(rename: "after_size", default) pub after_size: u64
+    @std.Json(default) pub operation: str
+}
+
+@derive(Show)
+pub struct CliError {
+    pub status: u16
+    pub code: str
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct CreateProjectInput {
+    @std.Json(rename: "workspace_id") pub workspace_id: str
+    pub slug: str
+    pub title: str
+    pub classification: str
+}
+
+@derive(std.Json)
+pub struct MissingBlobsInput {
+    @std.Json(rename: "project_id") pub project_id: str
+    pub manifest: Vec<FileEntry>
+}
+
+@derive(std.Json)
+pub struct UploadSessionInput {
+    @std.Json(rename: "project_id") pub project_id: str
+    pub path: str
+    pub sha256: str
+    pub size: u64
+}
+
+@derive(std.Json)
+pub struct CompleteUploadInput {
+    @std.Json(rename: "session_id") pub session_id: str
+}
+
+@derive(std.Json)
+pub struct PublishInput {
+    pub slug: str
+    @std.Json(rename: "confirm_classification") pub confirm_classification: bool
+}
+
+@derive(std.Json)
+pub struct SnapshotInput {
+    pub description: str
+}
+
+@derive(std.Json)
+pub struct WriteFilesInput {
+    pub mode: str
+    @std.Json(rename: "base_revision") pub base_revision: str
+    pub files: Vec<FileInput>
+}
+
+@derive(std.Json, std.Default, Copy)
+pub struct WriteFilesOutput {
+    @std.Json(default) pub revision: u64
+    @std.Json(default) pub changes: ChangeStats
+}
+
+@derive(std.Json, std.Default)
+pub struct PublishOutput {
+    @std.Json(default) pub deployment: Deployment
+    @std.Json(default) pub snapshot: Snapshot
+}
+
+@derive(std.Json, std.Default)
+pub struct CreateSnapshotOutput {
+    @std.Json(default) pub snapshot: Snapshot
+    @std.Json(default) pub created: bool
+}
+
+@derive(std.Json, std.Default)
+pub struct SnapshotDiffOutput {
+    @std.Json(default) pub diff: str
+    @std.Json(default) pub changes: Vec<PreviewChange>
+}
+
+@derive(std.Json, std.Default, Copy)
+pub struct CompleteUploadOutput {
+    @std.Json(default) pub revision: u64
+}
+
+@derive(std.Json, std.Default, Copy)
+pub struct UnpublishOutput {
+    @std.Json(default) pub unpublished: u64
+}
+
+@derive(std.Json, std.Default)
+pub struct PreviewOutput {
+    @std.Json(omit_empty, default) pub token: str
+    @std.Json(rename: "expires_at", omit_empty, default) pub expires_at: str
+    @std.Json(omit_empty, default) pub url: str
+}
+
+@derive(std.Json, std.Default)
+pub struct LivePreviewOutput {
+    @std.Json(default) pub id: str
+    @std.Json(omit_empty, default) pub token: str
+    @std.Json(rename: "expires_at", omit_empty, default) pub expires_at: str
+    @std.Json(omit_empty, default) pub url: str
+}
+
+@derive(std.Json)
+pub struct DiffOutput {
+    pub project: str
+    pub dir: str
+    pub added: Vec<FileEntry>
+    pub modified: Vec<FileEntry>
+    pub deleted: Vec<FileEntry>
+}
+
+@derive(std.Json)
+pub struct SnapshotDiffJSON {
+    pub diff: str
+    pub changes: Vec<PreviewChange>
+}
+
+@derive(std.Json)
+pub struct SnapshotCreateJSON {
+    pub snapshot: Snapshot
+    pub created: bool
+}
+
+@derive(std.Json)
+pub struct ShareCreateJSON {
+    pub id: str
+    pub token: str
+    pub url: str
+    @std.Json(rename: "expires_at") pub expires_at: str
+}
+
+@derive(std.Json)
+pub struct DeploySummary {
+    pub project: Project
+    pub mode: str
+    pub dry_run: bool
+    pub draft: bool
+    pub manifest: Vec<FileEntry>
+    pub added: u64
+    pub modified: u64
+    pub deleted: u64
+    pub uploaded: u64
+    pub reused: u64
+    pub revision: u64
+    pub changes: ChangeStats
+    @std.Json(omit_empty) pub published: Option<Deployment>
+}

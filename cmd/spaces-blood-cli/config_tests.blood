@@ -1,0 +1,53 @@
+namespace spaces_blood_cli
+
+test "config save uses mode 0600" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("spaces-blood-cfg-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cfg_path = path_join(std.r#test.TempDir.path(td), "config.json")
+        let env = std.sys.EnvMap.from([("SPACES_CONFIG", cfg_path.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let saved = save_config(Config { server: "https://spaces.example", api_key: "s3cr3t" })?
+            assert saved == cfg_path
+            let loaded = load_config()?
+            assert loaded.server == "https://spaces.example"
+            assert loaded.api_key == "s3cr3t"
+            let st = std.sys.Fs.lstat(saved)?
+            assert (st.mode & 0o777u16) == 0o600u16
+        }
+    }
+}
+
+test "project config roundtrip" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("spaces-blood-proj-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = std.r#test.TempDir.path(td)
+        let original = ProjectConfig {
+            server: "https://spaces.example"
+            project: "demo"
+            workspace: "ws_1"
+            mode: "patch"
+            dir: "dist"
+        }
+        save_project_config(dir, original)?
+        let loaded = load_project_config(dir)?
+        assert loaded.project == "demo"
+        assert loaded.workspace == "ws_1"
+        assert loaded.mode == "patch"
+        assert loaded.dir == "dist"
+    }
+}
+
+test "require_auth rejects missing credentials" {
+    let missing_server = try require_auth(Config { server: "", api_key: "k" })
+    assert match missing_server.err() {
+        .Some(e) => e.code == "NoServer"
+        .None => false
+    }
+    let missing_key = try require_auth(Config { server: "https://spaces.example", api_key: "" })
+    assert match missing_key.err() {
+        .Some(e) => e.code == "NoKey"
+        .None => false
+    }
+}

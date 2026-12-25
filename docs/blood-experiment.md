@@ -1,8 +1,10 @@
 # Blood language experiment (2026-12-24)
 
-**Status:** Done — recommendation: keep Go for the production CLI (ADR-006 Accepted).
+**Status:** Done — historical experiment (2026-12-24). Its recommendation to keep Go for
+the production CLI was superseded on 2026-12-25 by the user decision to implement
+`cmd/spaces-blood-cli/` and retire `cmd/spaces-cli/` (#43, #45); see ADR-006.
 **Scope:** `experiments/blood-cli/` is an isolated prototype; it does not affect the Go
-server, the Go production CLI (`cmd/spaces-cli/`), CI, or the release.
+server, the Blood CLI, CI, or the release. Measurements below are historical.
 
 ## Research sources
 
@@ -147,4 +149,5 @@ The experiment confirms that decision:
    `cmd/spaces-cli/manifest.go` (`WalkManifest`), which feeds
    `POST /api/v1/transfers/missing-blobs` in the Go CLI.
 4. Release impact: **none**. `experiments/blood-cli/` is isolated and excluded from all Go
-   build/test gates; Go production CLI remains `cmd/spaces-cli/`.
+   build/test gates. The Go CLI was later retired in #45 after the Blood CLI reached
+   verified parity; see `docs/blood-cli.md`.

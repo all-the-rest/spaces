@@ -1,75 +1,58 @@
-# Spaces — Projektregeln
+# Spaces — Project Rules
 
-Regeln dieser Ebene. Was nur ein Verzeichnis betrifft, gehört in die
-`AGENTS.md` **dieses** Verzeichnisses — sie wird geladen, wenn eine Datei
-daraus gelesen wird.
+Rules of this level. Rules affecting only one directory belong in that directory's
+`AGENTS.md`; it is loaded when a file from it is read.
 
-Ein Plan in `docs/plans/` beginnt mit `**Status:** Plan | In Arbeit | Done |
+A plan in `docs/plans/` starts with `**Status:** Plan | In Arbeit | Done |
 Empfehlung, nicht implementiert`.
 
-## Sprache & Zweck
+## Language & Purpose
 
-- Code, Kommentare und Doku: EN (deutsche Fachbegriffe in Doku erlaubt); Admin-UI: DE.
-- Spaces ist eine ressourcenschonende, selbst gehostete, mehrmandantenfähige
-  Plattform für statische Webseiten mit Remote-MCP als primärer Schnittstelle.
-- Keine fachlichen Vorgaben für Inhalte oder Gestaltung der Webseiten.
+- Code, comments, docs and AGENTS.md: EN (German technical terms allowed in docs); Admin UI: EN + DE (bilingual, DE default, switchable).
+- Spaces is a resource-efficient, self-hosted, multi-tenant platform for static websites with Remote MCP as primary interface.
+- No domain-specific requirements for website content or design.
 
-## Offene Arbeit & Dokumentation
+## Open Work & Documentation
 
-- **GitHub Issues sind der Tracker**: offene Arbeit, Review-Notizen und Session-Tracking
-  liegen in Issues und Meilensteinen, nie in einer lokalen Todo-Datei.
-- Commits referenzieren Issues (`Closes #N` / `Refs #N`) und tragen einen `Verify:` Footer.
-- `docs/` = permanenter SOLL-Zustand (Architektur, ADRs, Datenmodell, API-Verträge,
-  Datenschutz, Deployment, Benchmarks). `docs/plans/` = zeitgebundene Pläne mit Statuszeile.
-- Fakten aus Code/Daten werden generiert und per Drift-Gate geprüft; Begründungen sind
-  handgeschrieben (Hidden Skill `generated-docs`).
+- **GitHub Issues are the tracker**: open work, review notes and session tracking live in issues and milestones, never in a local todo file.
+- Commits reference issues (`Closes #N` / `Refs #N`) and carry a `Verify:` footer.
+- `docs/` = permanent target state (architecture, ADRs, data model, API contracts, privacy, deployment, benchmarks). `docs/plans/` = time-bound plans with a status line.
+- Facts from code/data are generated and checked by a drift gate; rationale is hand-written (hidden skill `generated-docs`).
 
-## DoD — Tests je Stack
+## DoD — Tests per Stack
 
-- Backend (Go): `go test ./...` — Unit- und Integrationstests für jede Kernfunktion.
+- Backend (Go): `go test ./...` — unit and integration tests for every core function.
 - Frontend (Svelte 5/TS): `svelte-check`, `vitest run`.
-- UI/End-to-End: Playwright mit `{ tag: [...] }` (`@smoke` kritischer Pfad,
-  `@regression` vor Deploy, `@feature:<name>` für Features).
-- Bugfixes benötigen einen Regressionstest; Refactorings ohne neue Tests begründen.
-- Patch-/Diff-, Blob-, Snapshot-, Freigabe- und Dedup-Logik benötigen explizite
-  Konflikt-, Negativ- und Persistenztests.
+- UI/End-to-End: Playwright with `{ tag: [...] }` (`@smoke` critical path, `@regression` before deploy, `@feature:<name>` for features).
+- Bugfixes need a regression test; refactorings without new tests must be justified.
+- Patch/diff, blob, snapshot, release and dedup logic need explicit conflict, negative and persistence tests.
 
 ## Quality Gates
 
-| Gate | Kommando |
+| Gate | Command |
 |---|---|
-| Format Go | `gofmt -l .` (Ausgabe leer) |
-| Vet / Build | `go vet ./...`, `go build ./...` |
-| Backend-Tests | `go test -race ./...` |
+| Go format / vet / build | `gofmt -l .` (empty), `go vet ./...`, `go build ./...` |
+| Backend tests | `go test -race ./...` |
+| MCP parity | `go test ./internal/parity -run TestMCPParity -v` |
 | Frontend | `pnpm --dir frontend check && pnpm --dir frontend test` |
 | Gates | `ratchet check --tier fast -q` |
 | Image | `docker build -t spaces:test .` |
 | E2E | `pnpm --dir frontend e2e` |
 
-Canonical Agent-Rule Gates: `ratchet.config.jsonc` (`{ "preset": "agent-rules" }`),
-`ratchet.baseline.json`, `.githooks/pre-commit`, CI-Job `ratchet`.
-Keine `any`, `@ts-ignore`, `eslint-disable`; sicheres Patchen (jede
-Search/Replace-Operation validieren); keine vorbestehenden Fehler; max. 3
-Fix-Versuche, dann an den Nutzer zurückgeben.
+Canonical agent-rule gates: `ratchet.config.jsonc` (`{"preset":"agent-rules"}`), `ratchet.baseline.json`, `.githooks/pre-commit`, CI job `ratchet`.
+No `any`, `@ts-ignore`, `eslint-disable`; validate every search/replace; no pre-existing errors; max. 3 fix attempts, then escalate to the user.
 
-## Ressourcen- und Sicherheitsregeln
+## Resource & Security Rules
 
-- Ziel: <32 MiB RSS Leerlauf, <64 MiB bei gewöhnlicher Nutzung, nahezu 0 % CPU
-  im Leerlauf, kleiner Produktions-Image, Startzeit minimal.
-- Große Dateien immer streaming; nie vollständig in den RAM laden.
-- Keine permanenten Polling-Schleifen, Daemons pro Projekt oder unnötige
-  Hintergrundprozesse; zentraler bedarfsgesteuerter Scheduler.
-- Ein Server-Binary, ein Anwendungscontainer, ein persistentes Datenverzeichnis,
-  eine SQLite-Datenbank (WAL), kein Node/Redis/Objekt-Speicher in Produktion.
-- Hochgeladenes HTML/JS ist nicht vertrauenswürdig; Management/API/MCP von
-  `publish.*`/`share.*` trennen; geschützte Inhalte nie öffentlich cachen.
-- Keine Telemetrie, keine externen Fonts/CDNs, keine Zugangsdaten/Tokens in Logs.
-- Privatsphäre: Self-Hosting, datensparsame Logs, konfigurierbare Aufbewahrung,
-  Export/Löschung, dokumentierte Dedup-/GC-Semantik.
+- Target: <32 MiB RSS idle, <64 MiB typical, near-zero idle CPU, small production image, minimal startup time.
+- Stream large files; never load them fully into RAM.
+- No permanent polling loops, per-project daemons or unnecessary background processes; central on-demand scheduler.
+- One server binary, one application container, one persistent data directory, one SQLite database (WAL), no Node/Redis/object storage in production.
+- Uploaded HTML/JS is untrusted; separate management/API/MCP from `publish.*`/`share.*`; never publicly cache protected content.
+- No telemetry, no external fonts/CDNs, no credentials/tokens in logs.
+- Privacy: self-hosting, data-minimized logs, configurable retention, export/deletion, documented dedup/GC semantics.
 
-## Commit- und Review-Flow
+## Commit & Review Flow
 
-Build-Verify-Flow (Hidden Skill `build-verify`): Pull → Implementierung → ein
-Commit → Review der ungepushten Range durch einen anderen Agenten → ggf. Amend →
-Push + CI. `Verify:` Footer mit konkreten Gate-Ergebnissen; keine
-Gate-Änderung gemeinsam mit Produktcode in einem Commit.
+Build-Verify-Flow (hidden skill `build-verify`): Pull → implement → one commit → review of the unpushed range by another agent → amend if needed → push + CI. `Verify:` footer with concrete gate results; no gate change in the same commit as product code.
+The Blood CLI (`cmd/spaces-blood-cli/`) uses the language-independent deployment protocol (relative paths + SHA-256 manifest, missing blobs, atomic commit) shared with the Go server.

@@ -1,0 +1,279 @@
+/// Language-independent deployment manifest: relative slash paths, SHA-256, size, MIME.
+/// Mirrors the server's manifest hash so manifests and hashes stay wire-compatible.
+namespace spaces_blood_cli
+
+const HASH_CHUNK: u64 = 65536u64
+
+/// Extension-to-MIME builtins (extension without leading dot); take precedence over
+/// the system MIME database, then globs2, then mime.types fallback files.
+const BUILTIN_MIME_TYPES: str = """
+ai application/postscript
+apk application/vnd.android.package-archive
+apng image/apng
+avif image/avif
+bin application/octet-stream
+bmp image/bmp
+com application/octet-stream
+css text/css; charset=utf-8
+csv text/csv; charset=utf-8
+doc application/msword
+docx application/vnd.openxmlformats-officedocument.wordprocessingml.document
+ehtml text/html; charset=utf-8
+eml message/rfc822
+eps application/postscript
+exe application/octet-stream
+flac audio/flac
+gif image/gif
+gz application/gzip
+htm text/html; charset=utf-8
+html text/html; charset=utf-8
+ico image/vnd.microsoft.icon
+ics text/calendar; charset=utf-8
+jfif image/jpeg
+jpeg image/jpeg
+jpg image/jpeg
+js text/javascript; charset=utf-8
+json application/json
+m4a audio/mp4
+mjs text/javascript; charset=utf-8
+mp3 audio/mpeg
+mp4 video/mp4
+oga audio/ogg
+ogg audio/ogg
+ogv video/ogg
+opus audio/ogg
+pdf application/pdf
+pjp image/jpeg
+pjpeg image/jpeg
+png image/png
+ppt application/vnd.ms-powerpoint
+pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
+ps application/postscript
+rdf application/rdf+xml
+rtf application/rtf
+shtml text/html; charset=utf-8
+svg image/svg+xml
+text text/plain; charset=utf-8
+tif image/tiff
+tiff image/tiff
+txt text/plain; charset=utf-8
+vtt text/vtt; charset=utf-8
+wasm application/wasm
+wav audio/wav
+weba audio/webm
+webm video/webm
+webp image/webp
+xbl text/xml; charset=utf-8
+xbm image/x-xbitmap
+xht application/xhtml+xml
+xhtml application/xhtml+xml
+xls application/vnd.ms-excel
+xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+xml text/xml; charset=utf-8
+xsl text/xml; charset=utf-8
+zip application/zip
+"""
+
+/// text/* without an explicit charset gets "; charset=utf-8".
+priv fn go_mime_type(mt: str) -> str {
+    if mt.starts_with("text/") && !mt.contains("charset=") { "$mt; charset=utf-8" }
+    else { mt.clone() }
+}
+
+/// Returns None on missing/unreadable or non-UTF-8 files; used with `??` fallbacks.
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+}
+
+/// MIME lookup keyed by extension without a leading dot.
+/// Precedence: builtins > first existing globs2 database (weight order, first seen wins)
+/// > mime.types fallback files when no globs2 database exists.
+priv fn load_mime_types() -> std.Map<str, str> needs { std.sys.Fs } {
+    let types = std.Map.new<str, str>()
+    for line in BUILTIN_MIME_TYPES.lines() {
+        let cols = std.text.split_whitespace(line)
+        if cols.len() < 2u64 { continue }
+        types.insert(cols[0].clone(), std.text.trim(line[cols[0].len()..line.len()]))
+    }
+    let globs = read_text_opt("/usr/local/share/mime/globs2")
+        ?? read_text_opt("/usr/share/mime/globs2")
+        ?? ""
+    if !globs.is_empty() {
+        for line in globs.lines() {
+            let fields = std.text.split(line, ":")
+            if fields.len() < 3u64 || fields[0].is_empty() || fields[0].starts_with("#") { continue }
+            let pattern = fields[2]
+            if pattern.len() < 3u64 || !pattern.starts_with("*.") { continue }
+            let ext = pattern[2..pattern.len()].clone()
+            if ext.contains("?") || ext.contains("*") || ext.contains("[") { continue }
+            if types.contains(ext.clone()) { continue }
+            types.insert(ext.clone(), go_mime_type(fields[1]))
+        }
+        return types
+    }
+    for path in [
+        "/usr/local/etc/mime.types"
+        "/etc/mime.types"
+        "/etc/apache2/mime.types"
+        "/etc/apache/mime.types"
+        "/etc/httpd/conf/mime.types"
+    ] {
+        let data = read_text_opt(path) ?? ""
+        for line in data.lines() {
+            let cols = std.text.split_whitespace(line)
+            if cols.len() < 2u64 || cols[0].starts_with("#") { continue }
+            let mt = go_mime_type(cols[0])
+            let j: u64 = 1u64
+            while j < cols.len() {
+                if cols[j].starts_with("#") { break }
+                types.insert(std.text.lower(cols[j]), mt.clone())
+                j += 1u64
+            }
+        }
+    }
+    types
+}
+
+/// Uses std.path.extension_view (basename only); unknown types are octet-stream.
+priv fn mime_for(path: str, types: std.Map<str, str>) -> str {
+    match std.path.extension_view(path) {
+        .Some(ext) => types.get(std.text.lower(ext)) ?? "application/octet-stream"
+        .None => "application/octet-stream"
+    }
+}
+
+/// Same path rules as core.NormalizePath plus the no-leading-dot rule.
+priv fn validate_rel_path(p: str) -> bool {
+    if p.is_empty() || p.starts_with("/") || p.contains("\\") || p.contains("..") || p.contains("\0") {
+        return false
+    }
+    for part in p.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part.starts_with(".") {
+            return false
+        }
+    }
+    true
+}
+
+/// Streams a file through SHA-256 in 64 KiB chunks (never loads the whole file).
+pub fn hash_file(path: str) -> (str, u64) needs { std.sys.Fs } fails { CliError } {
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => fail io_cli("open", path)
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let h = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(HASH_CHUNK)
+    let total: u64 = 0u64
+    loop {
+        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch {
+            std.sys.IoError { .. } => fail io_cli("read", path)
+        }
+        if n == 0u64 { break }
+        std.crypto.Sha256.update(mut h, buf.view_of())
+        total += n
+        buf.clear()
+    }
+    (std.enc.hex_32(std.crypto.Sha256.finish(mut h)), total)
+}
+
+/// Walks root recursively, skipping dotfiles/dot-directories and symlinks.
+pub fn walk_manifest(root: str) -> Vec<FileEntry> needs { std.sys.Fs } fails { CliError } {
+    let clean = if root.ends_with("/") && root.len() > 1u64 { root[0..root.len() - 1u64].clone() } else { root.clone() }
+    let types = load_mime_types()
+    let entries = Vec.new<FileEntry>()
+    walk_dir(clean, "", mut entries, types)?
+    entries.sort()
+    entries
+}
+
+priv fn walk_dir(dir: str, prefix: str, mut out: Vec<FileEntry>, types: std.Map<str, str>) needs { std.sys.Fs } fails { CliError } {
+    let items = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => fail io_cli("list", dir)
+    }
+    for e in items {
+        if e.hidden || e.name.starts_with(".") { continue }
+        let rel = if prefix.is_empty() { e.name.clone() } else { "$prefix/${e.name}" }
+        if !validate_rel_path(rel) {
+            fail CliError { status: 0u16, code: "UnsafePath", message: "unsafe path \"$rel\"" }
+        }
+        let full = "$dir/${e.name}"
+        match e.kind {
+            .Dir => walk_dir(full, rel, mut out, types)?,
+            .File => {
+                let (sha, size) = hash_file(full)?
+                out.push(FileEntry { path: rel, sha256: sha, size, mime: mime_for(rel, types) })
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Canonicalizes Go encoding/json escaping of <, >, & and U+2028/U+2029 so the
+/// manifest hash stays identical to the server's hash for special-character names.
+priv fn go_json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '<' {
+            out.push_str("\\u003c")
+            i += 1u64
+        } else if b == '>' {
+            out.push_str("\\u003e")
+            i += 1u64
+        } else if b == '&' {
+            out.push_str("\\u0026")
+            i += 1u64
+        } else if b == 0xe2u8 && i + 2u64 < s.len() && s.byte(i + 1u64) == 0x80u8 &&
+            (s.byte(i + 2u64) == 0xa8u8 || s.byte(i + 2u64) == 0xa9u8) {
+            if s.byte(i + 2u64) == 0xa8u8 { out.push_str("\\u2028") }
+            else { out.push_str("\\u2029") }
+            i += 3u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Deterministic SHA-256 of the compact JSON-encoded manifest; matches the server hash.
+pub fn manifest_hash(entries: Vec<FileEntry>) -> str {
+    let encoded = go_json_escape(std.json.encode(entries))
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(encoded)))
+}
+
+pub fn total_bytes(entries: [FileEntry]) -> u64 {
+    let sum: u64 = 0u64
+    for e in entries { sum += e.size }
+    sum
+}
+
+pub fn find_entry(entries: [FileEntry], want: str) -> Option<FileEntry> {
+    for e in entries {
+        if e.path == want { return .Some(e.clone()) }
+    }
+    .None
+}
+
+/// Path-level diff: added, modified (sha changed), deleted.
+pub fn compare(remote: [FileEntry], local: [FileEntry]) -> (Vec<FileEntry>, Vec<FileEntry>, Vec<FileEntry>) {
+    let added = Vec.new<FileEntry>()
+    let modified = Vec.new<FileEntry>()
+    let deleted = Vec.new<FileEntry>()
+    for e in local {
+        match find_entry(remote, e.path) {
+            .None => added.push(e.clone())
+            .Some(old) => if old.sha256 != e.sha256 { modified.push(e.clone()) }
+        }
+    }
+    for e in remote {
+        if find_entry(local, e.path) is .None { deleted.push(e.clone()) }
+    }
+    (added, modified, deleted)
+}

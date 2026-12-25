@@ -1,0 +1,176 @@
+namespace spaces_blood_cli
+
+test "decode snapshot diff response" {
+    let raw = r#"{"diff": "+ index.html\n", "changes": [{"path": "index.html", "operation": "create"}]}"#
+    let out = std.json.decode<SnapshotDiffOutput>(raw)?
+    assert out.diff == "+ index.html\n"
+    assert out.changes.len() == 1u64
+    assert out.changes[0].path == "index.html"
+    assert out.changes[0].operation == "create"
+}
+
+test "decode empty file list and project list" {
+    let files = std.json.decode<Vec<FileEntry>>("[]")?
+    assert files.len() == 0u64
+    let pr = std.json.decode<Vec<Project>>(r#"[{"id":"prj_1","slug":"demo","current_revision":3}]"#)?
+    assert pr.len() == 1u64
+    assert pr[0].current_revision == 3u64
+}
+
+test "parse structured API error envelope" {
+    let err = parse_api_error(409u16, std.bytes.of_str(r#"{"error":{"code":"Conflict","message":"stale revision"}}"#))
+    assert err.status == 409u16
+    assert err.code == "Conflict"
+    assert err.message == "stale revision"
+}
+
+test "path escaping and query params" {
+    assert escape_path("prj_1/a b") == "prj_1%2Fa%20b"
+    assert resolve_url(new_client(Credentials { server: "https://spaces.example/", key: "secret" }), "/api/v1/x") == "https://spaces.example/api/v1/x"
+}
+
+test "deploy retries option parses 0, 10 and rejects bad values" {
+    let o0 = parse_args(["--retries", "0"], [], ["retries"])?
+    assert opt_u64(o0, "retries", 3u64)? == 0u64
+    let o10 = parse_args(["--retries=10"], [], ["retries"])?
+    assert opt_u64(o10, "retries", 3u64)? == 10u64
+    let def = parse_args([], [], ["retries"])?
+    assert opt_u64(def, "retries", 3u64)? == 3u64
+    let bad = parse_args(["--retries", "abc"], [], ["retries"])?
+    let parsed = try opt_u64(bad, "retries", 3u64)
+    assert match parsed.err() {
+        .Some(e) => e.code == "BadFlag"
+        .None => false
+    }
+}
+
+test "redact_secrets strips repeated query tokens, bearer values and API errors" {
+    let msg = "invalid url: bad url: https://spaces.example/api/v1/transfers/upload/tok1?token=ONE_TIME_SECRET&x=1"
+    let clean = redact_secrets(msg)
+    assert !clean.contains("ONE_TIME_SECRET")
+    assert clean.contains("https://spaces.example/api/v1/transfers/upload/tok1?<redacted>")
+    let b = redact_secrets("invalid header: Bearer SUPERSECRET extra")
+    assert !b.contains("SUPERSECRET")
+    assert b.contains("Bearer <redacted> extra")
+    let repeated = redact_secrets("Bearer KEY1 /a?token=TOK1 Bearer KEY2 /b?token=TOK2")
+    assert !repeated.contains("KEY1") && !repeated.contains("KEY2")
+    assert !repeated.contains("TOK1") && !repeated.contains("TOK2")
+    let api_err = parse_api_error(500u16, std.bytes.of_str(
+        r#"{"error":{"code":"Bad","message":"failed Bearer KEY3 at /upload/tok?token=TOK3"}}"#))
+    assert !api_err.message.contains("KEY3")
+    assert !api_err.message.contains("TOK3")
+}
+
+test "redact_secrets is UTF-8 safe on non-ASCII input" {
+    let clean = redact_secrets("éééé Bearer secret?token=abc")
+    assert !clean.contains("secret")
+    assert !clean.contains("abc")
+    assert clean.starts_with("éééé Bearer <redacted>")
+}
+
+test "HTTP client sends Bearer auth and decodes workspaces" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/workspaces", 200, r#"[{"id":"ws_1","name":"Demo","base_domain":"demo.test"}]"#)
+        let c = Client { server: "http://local", key: "test-key", retries: 0u64 }
+        let ws = list_workspaces(c)?
+        assert ws.len() == 1u64
+        assert ws[0].id == "ws_1"
+        assert ws[0].name == "Demo"
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].headers.get("Authorization") == .Some("Bearer test-key")
+    }
+}
+
+test "HTTP client surfaces structured API errors" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/projects", 409, r#"{"error":{"code":"Conflict","message":"stale revision"}}"#)
+        let c = Client { server: "http://local", key: "test-key", retries: 0u64 }
+        let result = try list_projects(c, "", "")
+        assert match result.err() {
+            .Some(e) => e.status == 409u16 && e.code == "Conflict" && e.message == "stale revision"
+            .None => false
+        }
+    }
+}
+
+test "HTTP client encodes missing-blobs and upload-session requests" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/transfers/missing-blobs", 200,
+            r#"[{"path":"index.html","sha256":"abc","size":3}]"#)
+        http.ClientStubCtrl.on_post("/api/v1/transfers/upload-sessions", 201,
+            r#"{"id":"s1","path":"index.html","upload_url":"/api/v1/transfers/upload/t1","reuse_blob":false,"blob_sha256":""}"#)
+        let c = Client { server: "http://local", key: "test-key", retries: 0u64 }
+        let manifest: Vec<FileEntry> = [FileEntry {
+            path: "index.html"
+            sha256: "abc"
+            size: 3u64
+            mime: "text/html; charset=utf-8"
+        }]
+        let missing = missing_blobs(c, "prj_1", manifest)?
+        assert missing.len() == 1u64
+        assert missing[0].path == "index.html"
+        let sess = create_upload_session(c, "prj_1", manifest[0])?
+        assert sess.upload_url == "/api/v1/transfers/upload/t1"
+        assert !sess.reuse_blob
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert reqs[0].headers.get("Authorization") == .Some("Bearer test-key")
+    }
+}
+
+test "client retries honor Client.retries (0 disables, 2 gives 3 attempts)" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/workspaces", 500,
+            r#"{"error":{"code":"Internal","message":"boom"}}"#)
+        let c0 = Client { server: "http://local", key: "test-key", retries: 0u64 }
+        let r0 = try list_workspaces(c0)
+        assert r0.is_err()
+        assert http.ClientStubCtrl.requests().len() == 1u64
+        let c2 = Client { server: "http://local", key: "test-key", retries: 2u64 }
+        let r2 = try list_workspaces(c2)
+        assert r2.is_err()
+        assert http.ClientStubCtrl.requests().len() == 4u64
+    }
+}
+
+test "upload_blob attempts equal retries+1 without compound retries" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/api/v1/transfers/upload-sessions", 201,
+            r#"{"id":"s1","path":"index.html","upload_url":"/api/v1/transfers/upload/tok1","reuse_blob":false,"blob_sha256":""}"#)
+        http.ClientStubCtrl.on_put("/api/v1/transfers/upload/tok1", 500,
+            r#"{"error":{"code":"Internal","message":"PUT failed"}}"#)
+        let td = std.r#test.TempDir.with_prefix("spaces-blood-upload-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.write(path_join(root, "index.html"), std.bytes.of_str("hi"))?
+        let fe = FileEntry {
+            path: "index.html"
+            sha256: "8bfab644c313b0227b1862786426697a9b5283eea8eb6066cc8d8e134ce0daa6"
+            size: 2u64
+            mime: "text/html; charset=utf-8"
+        }
+        // Default retries=3 => 4 outer attempts, each 1 session + 1 PUT = 8 requests.
+        let c3 = Client { server: "http://local", key: "test-key", retries: 3u64 }
+        let r3 = try upload_blob(c3, root, "prj_1", fe)
+        assert r3.is_err()
+        assert http.ClientStubCtrl.requests().len() == 8u64
+        http.ClientStubCtrl.clear_requests()
+        // --retries 0 => 1 attempt = 1 session + 1 PUT = 2 requests.
+        let c0 = Client { server: "http://local", key: "test-key", retries: 0u64 }
+        let r0 = try upload_blob(c0, root, "prj_1", fe)
+        assert r0.is_err()
+        assert http.ClientStubCtrl.requests().len() == 2u64
+        http.ClientStubCtrl.clear_requests()
+        // Local I/O error (status 0) is non-retryable: only the session POST is issued.
+        let missing = FileEntry {
+            path: "missing.html"
+            sha256: "8bfab644c313b0227b1862786426697a9b5283eea8eb6066cc8d8e134ce0daa6"
+            size: 2u64
+            mime: "text/html; charset=utf-8"
+        }
+        let rlocal = try upload_blob(c3, root, "prj_1", missing)
+        assert rlocal.is_err()
+        assert http.ClientStubCtrl.requests().len() == 1u64
+    }
+}
