@@ -75,6 +75,34 @@ describe('api client', () => {
     });
   });
 
+  it('creates a live preview via POST with CSRF header and encoded project id', async () => {
+    setCsrfToken('csrf-live');
+    const body = {
+      id: 'lvp_1',
+      project_id: 'prj/1',
+      expires_at: '2026-12-25T12:00:00.000000000Z',
+      revoked_at: '',
+      created_by: 'Admin',
+      label: 'Live preview',
+      created_at: '2026-12-25T11:50:00.000000000Z',
+      token: '0123456789abcdef',
+      url: 'https://share.all-the.rest/live/0123456789abcdef/'
+    };
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      text: async () => JSON.stringify(body)
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const created = await api.livePreview('prj/1');
+    expect(created).toEqual(body);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/projects/prj%2F1/live-preview');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-live');
+  });
+
   it('raises ApiError on failing responses', async () => {
     vi.stubGlobal(
       'fetch',

@@ -1,10 +1,13 @@
 <script lang="ts">
   import { api } from '../api';
   import { errorMessage, formatDate, fromDateTimeLocal, SCOPES } from '../format';
+  import { i18n } from '../i18n.svelte';
   import Modal from '../components/Modal.svelte';
   import type { APIKey, Notify } from '../types';
 
   let { notify }: { notify: Notify } = $props();
+
+  const t = i18n.t;
 
   let keys = $state<APIKey[]>([]);
   let showCreate = $state(false);
@@ -47,7 +50,7 @@
       });
       showCreate = false;
       form = { name: '', user_id: '', expires: '', scopes: ['projects:read', 'files:read'] };
-      notify('MCP-Schlüssel erstellt. Der Wert wird nur einmal angezeigt.');
+      notify(t('notify.keyCreated'));
       await load();
     } catch (err) {
       notify(errorMessage(err), 'error');
@@ -57,11 +60,11 @@
   }
 
   async function revoke(key: APIKey) {
-    if (!confirm(`Schlüssel „${key.name}“ widerrufen?`)) return;
+    if (!confirm(t('confirm.revokeKey', { name: key.name }))) return;
     busy = true;
     try {
       await api.revokeKey(key.id);
-      notify('Schlüssel widerrufen.');
+      notify(t('notify.keyRevoked'));
       await load();
     } catch (err) {
       notify(errorMessage(err), 'error');
@@ -75,7 +78,7 @@
     try {
       const res = await api.setupLink();
       setupToken = res.setup_token;
-      notify('Einmaliger Setup-Link erstellt (nur jetzt sichtbar).');
+      notify(t('notify.setupTokenCreated'));
     } catch (err) {
       notify(errorMessage(err), 'error');
     } finally {
@@ -85,25 +88,25 @@
 </script>
 
 <div class="page-head">
-  <h1>MCP &amp; API-Schlüssel</h1>
-  <button type="button" class="btn-primary" onclick={() => (showCreate = true)}>+ Neuer Schlüssel</button>
+  <h1>{t('keys.title')}</h1>
+  <button type="button" class="btn-primary" onclick={() => (showCreate = true)}>{t('keys.new')}</button>
 </div>
 
 <div class="card">
-  <h2>MCP-Endpunkt</h2>
-  <p class="small muted">Remote-MCP (Streamable HTTP) nutzt denselben Origin und dieselben Berechtigungen wie die Verwaltung.</p>
+  <h2>{t('keys.endpoint')}</h2>
+  <p class="small muted">{t('keys.endpointHint')}</p>
   <div class="row">
     <code>{mcpEndpoint}</code>
-    <span class="badge">Bearer-Token</span>
+    <span class="badge">{t('keys.bearer')}</span>
   </div>
   <div class="row" style="margin-top: 0.85rem;">
     <button type="button" class="btn btn-sm" disabled={busy} onclick={createSetupLink}>
-      Einmaligen Setup-Token erstellen
+      {t('keys.createSetupToken')}
     </button>
   </div>
   {#if setupToken}
     <div class="notice" style="margin-top: 0.85rem; margin-bottom: 0;">
-      <strong>Einmaliger Setup-Token (nur jetzt sichtbar):</strong><br />
+      <strong>{t('keys.setupTokenNotice')}</strong><br />
       <code>{setupToken}</code>
     </div>
   {/if}
@@ -111,25 +114,25 @@
 
 {#if newKey?.key}
   <div class="notice">
-    <strong>Neuer Schlüssel „{newKey.name}“ — nur einmal sichtbar:</strong><br />
+    <strong>{t('keys.newKeyNotice', { name: newKey.name })}</strong><br />
     <code>{newKey.key}</code>
   </div>
 {/if}
 
 <div class="card">
-  <h2>Schlüssel</h2>
+  <h2>{t('keys.list')}</h2>
   {#if keys.length === 0}
-    <div class="empty">Keine API-Schlüssel vorhanden.</div>
+    <div class="empty">{t('keys.empty')}</div>
   {:else}
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Name</th><th>Benutzer</th><th>Scopes</th><th>Zuletzt genutzt</th><th>Ablauf</th><th></th></tr>
+          <tr><th>{t('label.name')}</th><th>{t('table.user')}</th><th>{t('table.scopes')}</th><th>{t('table.lastUsed')}</th><th>{t('table.expires')}</th><th></th></tr>
         </thead>
         <tbody>
           {#each keys as key (key.id)}
             <tr>
-              <td><strong>{key.name}</strong>{#if key.revoked_at} <span class="badge badge-red">Widerrufen</span>{/if}</td>
+              <td><strong>{key.name}</strong>{#if key.revoked_at} <span class="badge badge-red">{t('status.revoked')}</span>{/if}</td>
               <td class="mono small">{key.user_id}</td>
               <td class="small">{key.scopes.join(', ')}</td>
               <td class="small">{formatDate(key.last_used_at)}</td>
@@ -137,7 +140,7 @@
               <td>
                 {#if !key.revoked_at}
                   <button type="button" class="btn btn-sm btn-danger" disabled={busy} onclick={() => revoke(key)}>
-                    Widerrufen
+                    {t('action.revoke')}
                   </button>
                 {/if}
               </td>
@@ -150,22 +153,22 @@
 </div>
 
 {#if showCreate}
-  <Modal title="Neuer MCP-Schlüssel" onclose={() => (showCreate = false)}>
+  <Modal title={t('keys.createTitle')} onclose={() => (showCreate = false)}>
     <form class="stack" onsubmit={create}>
       <div class="field">
-        <label for="key-name">Name</label>
-        <input id="key-name" bind:value={form.name} placeholder="z. B. Claude Desktop" required />
+        <label for="key-name">{t('label.name')}</label>
+        <input id="key-name" bind:value={form.name} placeholder={t('keys.namePlaceholder')} required />
       </div>
       <div class="field">
-        <label for="key-user">Benutzer-ID (optional, Standard: eigenes Konto)</label>
+        <label for="key-user">{t('keys.userLabel')}</label>
         <input id="key-user" bind:value={form.user_id} />
       </div>
       <div class="field">
-        <label for="key-expires">Ablauf (optional)</label>
+        <label for="key-expires">{t('keys.expiresOptional')}</label>
         <input id="key-expires" type="datetime-local" bind:value={form.expires} />
       </div>
       <fieldset style="border: 1px solid var(--border); border-radius: 6px; padding: 0.65rem;">
-        <legend class="small">Scopes</legend>
+        <legend class="small">{t('table.scopes')}</legend>
         <div class="grid grid-2">
           {#each SCOPES as scope}
             <label class="check">
@@ -176,8 +179,8 @@
         </div>
       </fieldset>
       <div class="modal-actions">
-        <button type="button" onclick={() => (showCreate = false)}>Abbrechen</button>
-        <button type="submit" class="btn-primary" disabled={busy || form.scopes.length === 0}>Erstellen</button>
+        <button type="button" onclick={() => (showCreate = false)}>{t('action.cancel')}</button>
+        <button type="submit" class="btn-primary" disabled={busy || form.scopes.length === 0}>{t('action.create')}</button>
       </div>
     </form>
   </Modal>

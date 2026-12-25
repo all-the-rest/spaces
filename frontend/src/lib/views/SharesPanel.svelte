@@ -7,6 +7,7 @@
     shareUrl,
     toDateTimeLocal
   } from '../format';
+  import { i18n } from '../i18n.svelte';
   import type { Notify, Share, Workspace } from '../types';
 
   let {
@@ -15,6 +16,8 @@
     notify,
     onchanged
   }: { projectID: string; workspace: Workspace | undefined; notify: Notify; onchanged: () => void } = $props();
+
+  const t = i18n.t;
 
   let shares = $state<Share[]>([]);
   let createdToken = $state('');
@@ -60,7 +63,7 @@
       password = '';
       expires = '';
       confirmClassification = false;
-      notify('Freigabe erstellt. Link wird nur einmal angezeigt.');
+      notify(t('notify.shareCreated'));
       await load();
       onchanged();
     } catch (err) {
@@ -71,11 +74,11 @@
   }
 
   async function revoke(share: Share) {
-    if (!confirm('Freigabe sofort widerrufen?')) return;
+    if (!confirm(t('confirm.revokeShare'))) return;
     busy = true;
     try {
       await api.revokeShare(share.id);
-      notify('Freigabe widerrufen.');
+      notify(t('notify.shareRevoked'));
       await load();
     } catch (err) {
       notify(errorMessage(err), 'error');
@@ -102,7 +105,7 @@
         expires_at: fromDateTimeLocal(editExpires)
       });
       editing = null;
-      notify('Freigabe aktualisiert.');
+      notify(t('notify.shareUpdated'));
       await load();
     } catch (err) {
       notify(errorMessage(err), 'error');
@@ -116,7 +119,7 @@
 
 {#if createdToken}
   <div class="notice">
-    <strong>Neue Freigabe (nur jetzt sichtbar):</strong><br />
+    <strong>{t('shares.newTitle')}</strong><br />
     <a class="mono" href={shareUrl(host, createdToken)} target="_blank" rel="noopener noreferrer">
       {shareUrl(host, createdToken)}
     </a>
@@ -125,68 +128,68 @@
 
 <div class="grid grid-2" style="align-items: start;">
   <div class="card">
-    <h2>Freigabe erstellen</h2>
+    <h2>{t('shares.createTitle')}</h2>
     <form class="stack" onsubmit={create}>
       <div class="field">
-        <label for="share-label">Bezeichnung</label>
-        <input id="share-label" bind:value={label} placeholder="z. B. Entwurf für Kunde" />
+        <label for="share-label">{t('label.label')}</label>
+        <input id="share-label" bind:value={label} placeholder={t('shares.labelPlaceholder')} />
       </div>
       <div class="field">
-        <label for="share-password">Passwort (optional)</label>
+        <label for="share-password">{t('shares.password')}</label>
         <input id="share-password" type="password" bind:value={password} autocomplete="new-password" />
       </div>
       <div class="field">
-        <label for="share-expires">Ablauf (optional)</label>
+        <label for="share-expires">{t('shares.expiresOptional')}</label>
         <input id="share-expires" type="datetime-local" bind:value={expires} />
       </div>
       <label class="check">
         <input type="checkbox" bind:checked={confirmClassification} />
-        Externe Freigabe trotz Klassifizierung bestätigen
+        {t('shares.confirmClassification')}
       </label>
-      <button type="submit" class="btn-primary" disabled={busy}>Freigabe erstellen</button>
+      <button type="submit" class="btn-primary" disabled={busy}>{t('shares.createTitle')}</button>
     </form>
   </div>
 
   <div class="card">
-    <h2>Bestehende Freigaben</h2>
+    <h2>{t('shares.existing')}</h2>
     {#if shares.length === 0}
-      <div class="empty">Keine Freigaben vorhanden.</div>
+      <div class="empty">{t('shares.empty')}</div>
     {:else}
       <div class="list">
         {#each shares as share (share.id)}
           <div class="list-item">
             <div class="title">
-              <span>{share.label || 'Freigabe'}</span>
-              {#if share.revoked_at}<span class="badge badge-red">Widerrufen</span>{/if}
+              <span>{share.label || t('shares.fallbackLabel')}</span>
+              {#if share.revoked_at}<span class="badge badge-red">{t('status.revoked')}</span>{/if}
               <div class="meta mono">{share.id}</div>
               <div class="meta">
-                Erstellt: {formatDate(share.created_at)} · Ablauf: {formatDate(share.expires_at)}
+                {t('shares.created', { date: formatDate(share.created_at) })} · {t('shares.expires', { date: formatDate(share.expires_at) })}
               </div>
             </div>
             {#if !share.revoked_at}
-              <button type="button" class="btn btn-sm" onclick={() => startEdit(share)}>Bearbeiten</button>
+              <button type="button" class="btn btn-sm" onclick={() => startEdit(share)}>{t('action.edit')}</button>
               <button type="button" class="btn btn-sm btn-danger" disabled={busy} onclick={() => revoke(share)}>
-                Widerrufen
+                {t('action.revoke')}
               </button>
             {/if}
           </div>
           {#if editing?.id === share.id}
             <form class="stack" style="padding: 0.75rem; background: var(--surface-2); border-radius: 6px;" onsubmit={saveEdit}>
               <div class="field">
-                <label for="edit-share-label">Bezeichnung</label>
+                <label for="edit-share-label">{t('label.label')}</label>
                 <input id="edit-share-label" bind:value={editLabel} />
               </div>
               <div class="field">
-                <label for="edit-share-password">Neues Passwort (leer = unverändert)</label>
+                <label for="edit-share-password">{t('shares.newPassword')}</label>
                 <input id="edit-share-password" type="password" bind:value={editPassword} autocomplete="new-password" />
               </div>
               <div class="field">
-                <label for="edit-share-expires">Ablauf</label>
+                <label for="edit-share-expires">{t('shares.expiresLabel')}</label>
                 <input id="edit-share-expires" type="datetime-local" bind:value={editExpires} />
               </div>
               <div class="row">
-                <button type="submit" class="btn-primary btn-sm" disabled={busy}>Speichern</button>
-                <button type="button" class="btn btn-sm" onclick={() => (editing = null)}>Abbrechen</button>
+                <button type="submit" class="btn-primary btn-sm" disabled={busy}>{t('action.save')}</button>
+                <button type="button" class="btn btn-sm" onclick={() => (editing = null)}>{t('action.cancel')}</button>
               </div>
             </form>
           {/if}

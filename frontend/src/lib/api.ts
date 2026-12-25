@@ -9,6 +9,7 @@ import type {
   FileRange,
   FileWriteResult,
   GroupInfo,
+  LivePreview,
   Manifest,
   PatchRequest,
   PatchResult,
@@ -302,6 +303,10 @@ export const api = {
     post<{ unpublished: number }>(`/api/v1/projects/${encodeURIComponent(id)}/unpublish`),
   preview: (id: string) =>
     post<PreviewShare>(`/api/v1/projects/${encodeURIComponent(id)}/preview`),
+  livePreview: (id: string) =>
+    post<LivePreview>(`/api/v1/projects/${encodeURIComponent(id)}/live-preview`),
+  revokeLivePreview: (id: string) =>
+    post<{ revoked: boolean }>(`/api/v1/live-previews/${encodeURIComponent(id)}/revoke`),
   deployments: (id: string) =>
     getList<Deployment>(`/api/v1/projects/${encodeURIComponent(id)}/deployments`),
   rollback: (deploymentID: string) =>

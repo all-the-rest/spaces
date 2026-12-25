@@ -9,6 +9,7 @@
     formatDate,
     profileLabel
   } from '../format';
+  import { i18n } from '../i18n.svelte';
   import type { Notify, Project, StorageStats, Workspace } from '../types';
   import FilesPanel from './FilesPanel.svelte';
   import HistoryPanel from './HistoryPanel.svelte';
@@ -35,13 +36,15 @@
     onchanged: () => void;
   } = $props();
 
+  const t = i18n.t;
+
   const tabs = [
-    ['dateien', 'Dateien'],
-    ['versionen', 'Versionen'],
-    ['veroeffentlichung', 'Veröffentlichung'],
-    ['freigaben', 'Freigaben'],
-    ['statistik', 'Statistik'],
-    ['einstellungen', 'Einstellungen']
+    ['dateien', 'tab.files'],
+    ['versionen', 'tab.versions'],
+    ['veroeffentlichung', 'tab.publishing'],
+    ['freigaben', 'tab.shares'],
+    ['statistik', 'tab.stats'],
+    ['einstellungen', 'tab.settings']
   ] as const;
 
   let project = $state<Project | null>(null);
@@ -101,7 +104,7 @@
         profile: form.profile,
         group_id: form.group_id
       });
-      notify('Projekteinstellungen gespeichert.');
+      notify(t('notify.settingsSaved'));
       onchanged();
     } catch (err) {
       notify(errorMessage(err), 'error');
@@ -115,7 +118,7 @@
     busy = true;
     try {
       project = await api.moveProject(projectID, targetWorkspace);
-      notify('Projekt verschoben.');
+      notify(t('notify.projectMoved'));
       onchanged();
     } catch (err) {
       notify(errorMessage(err), 'error');
@@ -129,7 +132,7 @@
     busy = true;
     try {
       const created = await api.copyProject(projectID, targetWorkspace, copySlug.trim());
-      notify(`Kopie „${created.slug}“ erstellt.`);
+      notify(t('notify.copyCreated', { slug: created.slug }));
       copySlug = '';
       onchanged();
     } catch (err) {
@@ -140,11 +143,11 @@
   }
 
   async function remove() {
-    if (!project || !confirm(`Projekt „${project.slug}“ endgültig löschen?`)) return;
+    if (!project || !confirm(t('confirm.deleteProject', { slug: project.slug }))) return;
     busy = true;
     try {
       await api.deleteProject(projectID);
-      notify('Projekt gelöscht.');
+      notify(t('notify.projectDeleted'));
       onchanged();
       onback();
     } catch (err) {
@@ -156,31 +159,31 @@
 </script>
 
 <div class="page-head">
-  <button type="button" class="btn btn-sm" onclick={onback}>← Projekte</button>
-  <h1>{project?.title || project?.slug || 'Projekt'}</h1>
+  <button type="button" class="btn btn-sm" onclick={onback}>{t('action.backProjects')}</button>
+  <h1>{project?.title || project?.slug || t('project.fallbackTitle')}</h1>
   {#if project}
     <span class="badge badge-{project.classification.toLowerCase()}">{classificationLabel(project.classification)}</span>
     {#if project.publish_url}
-      <a class="btn btn-sm" href={project.publish_url} target="_blank" rel="noopener noreferrer">Veröffentlicht ↗</a>
+      <a class="btn btn-sm" href={project.publish_url} target="_blank" rel="noopener noreferrer">{t('project.publishedExt')}</a>
     {/if}
   {/if}
 </div>
 
 {#if project}
   <p class="muted small">
-    <span class="mono">{project.slug}</span> · Workspace {project.workspace_id} · Revision {project.current_revision} ·
-    Letzte Änderung {formatDate(project.last_change_at)} · {profileLabel(project.security_profile)}
+    <span class="mono">{project.slug}</span> · {t('project.metaWorkspace', { id: project.workspace_id })} · {t('projects.metaRevision', { revision: project.current_revision })} ·
+    {t('project.metaLastChange', { date: formatDate(project.last_change_at) })} · {profileLabel(project.security_profile)}
   </p>
 {/if}
 
-<div class="subnav" role="navigation" aria-label="Projektbereiche">
+<div class="subnav" role="navigation" aria-label={t('project.subnavAria')}>
   {#each tabs as [key, label]}
     <button
       type="button"
       aria-current={tab === key ? 'page' : undefined}
       onclick={() => ontab(key)}
     >
-      {label}
+      {t(label)}
     </button>
   {/each}
 </div>
@@ -196,27 +199,27 @@
 {:else if tab === 'statistik'}
   {#if stats}
     <div class="grid grid-3">
-      <div class="kpi"><div class="value">{formatBytes(stats.logical_bytes)}</div><div class="label">Logisch (Dateien)</div></div>
-      <div class="kpi"><div class="value">{formatBytes(stats.physical_bytes)}</div><div class="label">Physisch (Blobs)</div></div>
-      <div class="kpi"><div class="value">{formatBytes(stats.saved_bytes)}</div><div class="label">Dedupliziert gespart</div></div>
-      <div class="kpi"><div class="value">{stats.unique_blobs}</div><div class="label">Eindeutige Blobs</div></div>
-      <div class="kpi"><div class="value">{formatBytes(stats.history_bytes)}</div><div class="label">Verlauf</div></div>
-      <div class="kpi"><div class="value">{formatBytes(stats.reclaimable_bytes)}</div><div class="label">Freigebbar (GC)</div></div>
+      <div class="kpi"><div class="value">{formatBytes(stats.logical_bytes)}</div><div class="label">{t('project.kpiLogical')}</div></div>
+      <div class="kpi"><div class="value">{formatBytes(stats.physical_bytes)}</div><div class="label">{t('project.kpiPhysical')}</div></div>
+      <div class="kpi"><div class="value">{formatBytes(stats.saved_bytes)}</div><div class="label">{t('project.kpiSaved')}</div></div>
+      <div class="kpi"><div class="value">{stats.unique_blobs}</div><div class="label">{t('project.kpiUnique')}</div></div>
+      <div class="kpi"><div class="value">{formatBytes(stats.history_bytes)}</div><div class="label">{t('project.kpiHistory')}</div></div>
+      <div class="kpi"><div class="value">{formatBytes(stats.reclaimable_bytes)}</div><div class="label">{t('project.kpiReclaimable')}</div></div>
     </div>
   {:else}
-    <div class="empty">Lade Statistik…</div>
+    <div class="empty">{t('stats.loading')}</div>
   {/if}
 {:else if tab === 'einstellungen' && project}
   <div class="grid grid-2" style="align-items: start;">
     <div class="card">
-      <h2>Metadaten</h2>
+      <h2>{t('project.metadata')}</h2>
       <form class="stack" onsubmit={saveSettings}>
         <div class="field">
-          <label for="edit-title">Titel</label>
+          <label for="edit-title">{t('label.title')}</label>
           <input id="edit-title" bind:value={form.title} required />
         </div>
         <div class="field">
-          <label for="edit-class">Klassifizierung</label>
+          <label for="edit-class">{t('label.classification')}</label>
           <select id="edit-class" bind:value={form.classification}>
             {#each CLASSIFICATIONS as c}
               <option value={c}>{classificationLabel(c)}</option>
@@ -224,22 +227,22 @@
           </select>
         </div>
         <div class="field">
-          <label for="edit-profile">Sicherheitsprofil</label>
+          <label for="edit-profile">{t('label.securityProfile')}</label>
           <select id="edit-profile" bind:value={form.profile}>
-            <option value="">Standard</option>
+            <option value="">{t('profile.default')}</option>
             {#each PROFILES as p}
               <option value={p}>{profileLabel(p)}</option>
             {/each}
           </select>
         </div>
-        <button type="submit" class="btn-primary" disabled={busy}>Speichern</button>
+        <button type="submit" class="btn-primary" disabled={busy}>{t('action.save')}</button>
       </form>
     </div>
     <div class="card">
-      <h2>Verschieben / Kopieren</h2>
+      <h2>{t('project.moveCopy')}</h2>
       <div class="stack">
         <div class="field">
-          <label for="target-ws">Ziel-Workspace</label>
+          <label for="target-ws">{t('project.targetWorkspace')}</label>
           <select id="target-ws" bind:value={targetWorkspace}>
             {#each workspaces as ws (ws.id)}
               <option value={ws.id}>{ws.name}</option>
@@ -247,17 +250,17 @@
           </select>
         </div>
         <button type="button" disabled={busy || targetWorkspace === project.workspace_id} onclick={move}>
-          Projekt verschieben
+          {t('project.move')}
         </button>
         <form class="row" onsubmit={copy}>
           <div class="field" style="flex: 1;">
-            <label for="copy-slug">Slug der Kopie</label>
-            <input id="copy-slug" bind:value={copySlug} placeholder="neue-seite" required pattern="[a-z0-9][a-z0-9-]*" />
+            <label for="copy-slug">{t('project.copySlug')}</label>
+            <input id="copy-slug" bind:value={copySlug} placeholder={t('project.copySlugPlaceholder')} required pattern="[a-z0-9][a-z0-9-]*" />
           </div>
-          <button type="submit" disabled={busy}>Kopieren</button>
+          <button type="submit" disabled={busy}>{t('action.copy')}</button>
         </form>
         <hr style="border: 0; border-top: 1px solid var(--border); width: 100%;" />
-        <button type="button" class="btn-danger" disabled={busy} onclick={remove}>Projekt löschen</button>
+        <button type="button" class="btn-danger" disabled={busy} onclick={remove}>{t('project.delete')}</button>
       </div>
     </div>
   </div>

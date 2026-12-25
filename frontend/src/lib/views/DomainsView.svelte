@@ -1,6 +1,7 @@
 <script lang="ts">
   import { asArray } from '../api';
   import { classificationLabel, profileLabel } from '../format';
+  import { i18n } from '../i18n.svelte';
   import type { Project, Workspace } from '../types';
 
   let {
@@ -9,21 +10,22 @@
     projects
   }: { workspaces: Workspace[]; workspace: Workspace | undefined; projects: Project[] } = $props();
 
+  const t = i18n.t;
+
   const workspaceList = $derived(asArray(workspaces));
   const projectList = $derived(asArray(projects));
   const publishedProjects = $derived(projectList.filter((p) => p.publish_url));
 
   const policyLabel = (value: string): string =>
-    ({ permissive: 'Freigegeben', confirm: 'Bestätigung erforderlich', restrictive: 'Eingeschränkt' })[value] ?? value;
+    ({ permissive: t('policy.permissive'), confirm: t('policy.confirm'), restrictive: t('policy.restrictive') })[value] ?? value;
 </script>
 
 <div class="page-head">
-  <h1>Domain-Konfiguration</h1>
+  <h1>{t('domains.title')}</h1>
 </div>
 
 <p class="muted small">
-  Die Hostnames werden serverseitig konfiguriert. Diese Ansicht zeigt die aktive Zuordnung
-  und die veröffentlichten URLs — Management, Veröffentlichung und Freigaben laufen auf getrennten Origins.
+  {t('domains.intro')}
 </p>
 
 {#if workspace}
@@ -35,11 +37,11 @@
     <div class="table-wrap">
       <table>
         <tbody>
-          <tr><th>Basis-Domain</th><td class="mono">{workspace.base_domain}</td></tr>
-          <tr><th>Publish-Host</th><td class="mono">{workspace.publish_host}</td></tr>
-          <tr><th>Share-Host</th><td class="mono">{workspace.share_host}</td></tr>
-          <tr><th>Klassifizierungsrichtlinie</th><td>{policyLabel(workspace.classification_policy)}</td></tr>
-          <tr><th>Sicherheitsprofil</th><td>{profileLabel(workspace.security_profile)}</td></tr>
+          <tr><th>{t('domains.baseDomain')}</th><td class="mono">{workspace.base_domain}</td></tr>
+          <tr><th>{t('domains.publishHost')}</th><td class="mono">{workspace.publish_host}</td></tr>
+          <tr><th>{t('domains.shareHost')}</th><td class="mono">{workspace.share_host}</td></tr>
+          <tr><th>{t('domains.classificationPolicy')}</th><td>{policyLabel(workspace.classification_policy)}</td></tr>
+          <tr><th>{t('label.securityProfile')}</th><td>{profileLabel(workspace.security_profile)}</td></tr>
         </tbody>
       </table>
     </div>
@@ -47,11 +49,11 @@
 {/if}
 
 <div class="card">
-  <h2>Alle Workspaces</h2>
+  <h2>{t('domains.allWorkspaces')}</h2>
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>Workspace</th><th>Basis-Domain</th><th>Publish</th><th>Share</th><th>Profil</th></tr>
+        <tr><th>{t('table.workspace')}</th><th>{t('domains.baseDomain')}</th><th>{t('table.publish')}</th><th>{t('table.share')}</th><th>{t('table.profile')}</th></tr>
       </thead>
       <tbody>
         {#each workspaceList as ws (ws.id)}
@@ -69,9 +71,9 @@
 </div>
 
 <div class="card">
-  <h2>Veröffentlichte Projekte</h2>
+  <h2>{t('domains.publishedProjects')}</h2>
   {#if publishedProjects.length === 0}
-    <p class="muted small">Keine aktiven Veröffentlichungen.</p>
+    <p class="muted small">{t('domains.noPublications')}</p>
   {:else}
     <div class="list">
       {#each publishedProjects as p (p.id)}
@@ -80,7 +82,7 @@
             <span>{p.title || p.slug}</span>
             <div class="meta mono">{p.publish_domain || p.publish_url}</div>
           </div>
-          <a class="btn btn-sm" href={p.publish_url} target="_blank" rel="noopener noreferrer">Öffnen ↗</a>
+          <a class="btn btn-sm" href={p.publish_url} target="_blank" rel="noopener noreferrer">{t('action.openExt')}</a>
         </div>
       {/each}
     </div>

@@ -9,14 +9,17 @@
     formatDate,
     profileLabel
   } from '../format';
+  import { i18n } from '../i18n.svelte';
   import Modal from '../components/Modal.svelte';
-  import type { GroupInfo, Notify, PreviewShare, Project } from '../types';
+  import type { GroupInfo, LivePreview, Notify, PreviewShare, Project } from '../types';
 
   let {
     workspaceID,
     notify,
     onopen
   }: { workspaceID: string; notify: Notify; onopen: (projectID: string) => void } = $props();
+
+  const t = i18n.t;
 
   let projects = $state<Project[]>([]);
   let groups = $state<GroupInfo[]>([]);
@@ -27,6 +30,7 @@
   let showCreate = $state(false);
   let newGroup = $state('');
   let previewLink = $state<PreviewShare | null>(null);
+  let livePreviewLink = $state<LivePreview | null>(null);
   let busyID = $state('');
   let form = $state({
     slug: '',
@@ -83,7 +87,7 @@
       const created = await api.createProject(body);
       showCreate = false;
       form = { slug: '', title: '', classification: 'UNCLASSIFIED', profile: '', group_id: '' };
-      notify(`Projekt „${created.title}“ angelegt.`);
+      notify(t('notify.projectCreated', { title: created.title }));
       await load();
       onopen(created.id);
     } catch (err) {
@@ -97,7 +101,7 @@
     try {
       await api.createGroup(workspaceID, newGroup.trim());
       newGroup = '';
-      notify('Gruppe angelegt.');
+      notify(t('notify.groupCreated'));
       await load();
     } catch (err) {
       notify(errorMessage(err), 'error');
@@ -108,7 +112,7 @@
     busyID = project.id;
     try {
       await api.archiveProject(project.id, !project.archived);
-      notify(project.archived ? 'Projekt wiederhergestellt.' : 'Projekt archiviert.');
+      notify(project.archived ? t('notify.projectRestored') : t('notify.projectArchived'));
       await load();
     } catch (err) {
       notify(errorMessage(err), 'error');
@@ -122,7 +126,34 @@
     try {
       const sh = await api.preview(project.id);
       previewLink = sh;
-      notify('Vorschau-Link erstellt (zeitlich begrenzt).');
+      notify(t('notify.previewCreated'));
+    } catch (err) {
+      notify(errorMessage(err), 'error');
+    } finally {
+      busyID = '';
+    }
+  }
+
+  async function createLivePreview(project: Project) {
+    busyID = project.id;
+    try {
+      livePreviewLink = await api.livePreview(project.id);
+      notify(t('notify.livePreviewCreated'));
+    } catch (err) {
+      notify(errorMessage(err), 'error');
+    } finally {
+      busyID = '';
+    }
+  }
+
+  async function revokeLivePreview() {
+    if (!livePreviewLink) return;
+    const requested = livePreviewLink;
+    busyID = requested.project_id;
+    try {
+      await api.revokeLivePreview(requested.id);
+      if (livePreviewLink?.id === requested.id) livePreviewLink = null;
+      notify(t('notify.livePreviewRevoked'));
     } catch (err) {
       notify(errorMessage(err), 'error');
     } finally {
@@ -136,25 +167,25 @@
 </script>
 
 <div class="page-head">
-  <h1>Projekte</h1>
-  <button type="button" class="btn-primary" onclick={() => (showCreate = true)}>+ Neues Projekt</button>
+  <h1>{t('nav.projects')}</h1>
+  <button type="button" class="btn-primary" onclick={() => (showCreate = true)}>{t('projects.new')}</button>
 </div>
 
 <div class="card">
   <div class="row">
     <div class="field" style="flex: 2; min-width: 12rem;">
-      <label for="project-search">Suche</label>
+      <label for="project-search">{t('label.search')}</label>
       <input
         id="project-search"
         type="search"
-        placeholder="Titel oder Slug…"
+        placeholder={t('projects.searchPlaceholder')}
         bind:value={search}
       />
     </div>
     <div class="field" style="flex: 1; min-width: 10rem;">
-      <label for="group-filter">Gruppe</label>
+      <label for="group-filter">{t('label.group')}</label>
       <select id="group-filter" bind:value={groupFilter}>
-        <option value="">Alle Gruppen</option>
+        <option value="">{t('projects.allGroups')}</option>
         {#each groups as group (group.id)}
           <option value={group.id}>{group.name}</option>
         {/each}
@@ -162,7 +193,7 @@
     </div>
     <label class="check">
       <input type="checkbox" bind:checked={includeArchived} />
-      Archivierte anzeigen
+      {t('projects.showArchived')}
     </label>
   </div>
 </div>
@@ -170,26 +201,36 @@
 {#if previewLink}
   <div class="notice">
     <div class="notice-row">
-      <span>Vorschau: <a href={previewLink.url} target="_blank" rel="noopener noreferrer" class="mono">{previewLink.url}</a>
-        <span class="muted small"> (gültig bis {formatDate(previewLink.expires_at)})</span></span>
-      <button type="button" class="btn-sm" onclick={() => (previewLink = null)}>Schließen</button>
+      <span>{t('projects.preview')}<a href={previewLink.url} target="_blank" rel="noopener noreferrer" class="mono">{previewLink.url}</a>
+        <span class="muted small"> {t('projects.validUntil', { date: formatDate(previewLink.expires_at) })}</span></span>
+      <button type="button" class="btn-sm" onclick={() => (previewLink = null)}>{t('action.close')}</button>
+    </div>
+  </div>
+{/if}
+
+{#if livePreviewLink?.url}
+  <div class="notice">
+    <div class="notice-row">
+      <span>{t('projects.livePreview')}<a href={livePreviewLink.url} target="_blank" rel="noopener noreferrer" class="mono">{livePreviewLink.url}</a>
+        <span class="muted small"> {t('projects.validUntil', { date: formatDate(livePreviewLink.expires_at) })}</span></span>
+      <button type="button" class="btn-sm" onclick={revokeLivePreview}>{t('action.revoke')}</button>
     </div>
   </div>
 {/if}
 
 <div class="card">
   {#if loading && projects.length === 0}
-    <p class="muted">Lade Projekte…</p>
+    <p class="muted">{t('projects.loading')}</p>
   {:else if filtered.length === 0}
-    <div class="empty">Keine Projekte gefunden.</div>
+    <div class="empty">{t('projects.empty')}</div>
   {:else}
     <div class="list">
       {#each filtered as project (project.id)}
         <div class="list-item">
           <div class="title">
             <button type="button" class="btn-link" onclick={() => onopen(project.id)}>{project.title || project.slug}</button>
-            {#if project.archived}<span class="badge">Archiviert</span>{/if}
-            <div class="meta mono">{project.slug} · Revision {project.current_revision} · {formatDate(project.last_change_at)}</div>
+            {#if project.archived}<span class="badge">{t('status.archived')}</span>{/if}
+            <div class="meta mono">{project.slug} · {t('projects.metaRevision', { revision: project.current_revision })} · {formatDate(project.last_change_at)}</div>
           </div>
           <span class="badge badge-{project.classification.toLowerCase()}">
             {classificationLabel(project.classification)}
@@ -197,15 +238,18 @@
           <span class="badge">{profileLabel(project.security_profile)}</span>
           <div class="row">
             {#if project.publish_url}
-              <a class="btn btn-sm" href={project.publish_url} target="_blank" rel="noopener noreferrer">Veröffentlicht ↗</a>
+              <a class="btn btn-sm" href={project.publish_url} target="_blank" rel="noopener noreferrer">{t('project.publishedExt')}</a>
             {/if}
             <button type="button" class="btn btn-sm" disabled={busyID === project.id} onclick={() => createPreview(project)}>
-              Vorschau
+              {t('action.preview')}
+            </button>
+            <button type="button" class="btn btn-sm" disabled={busyID === project.id} onclick={() => createLivePreview(project)}>
+              {t('action.livePreview')}
             </button>
             <button type="button" class="btn btn-sm" disabled={busyID === project.id} onclick={() => toggleArchive(project)}>
-              {project.archived ? 'Aktivieren' : 'Archivieren'}
+              {project.archived ? t('action.activate') : t('action.archive')}
             </button>
-            <button type="button" class="btn btn-sm" onclick={() => onopen(project.id)}>Öffnen</button>
+            <button type="button" class="btn btn-sm" onclick={() => onopen(project.id)}>{t('action.open')}</button>
           </div>
         </div>
       {/each}
@@ -214,9 +258,9 @@
 </div>
 
 <div class="card">
-  <h3>Projektgruppen</h3>
+  <h3>{t('projects.groups')}</h3>
   {#if groups.length === 0}
-    <p class="muted small">Noch keine Gruppen angelegt.</p>
+    <p class="muted small">{t('projects.noGroups')}</p>
   {:else}
     <div class="row">
       {#each groups as group (group.id)}
@@ -233,27 +277,27 @@
   {/if}
   <form class="row" onsubmit={createGroup} style="margin-top: 0.85rem;">
     <div class="field" style="flex: 1;">
-      <label for="new-group">Neue Gruppe</label>
-      <input id="new-group" bind:value={newGroup} placeholder="Gruppenname" required />
+      <label for="new-group">{t('projects.newGroup')}</label>
+      <input id="new-group" bind:value={newGroup} placeholder={t('projects.groupNamePlaceholder')} required />
     </div>
-    <button type="submit" class="btn">Gruppe anlegen</button>
+    <button type="submit" class="btn">{t('projects.createGroup')}</button>
   </form>
 </div>
 
 {#if showCreate}
-  <Modal title="Neues Projekt" onclose={() => (showCreate = false)}>
+  <Modal title={t('projects.createTitle')} onclose={() => (showCreate = false)}>
     <form class="stack" onsubmit={createProject}>
       <div class="field">
-        <label for="new-slug">Slug</label>
-        <input id="new-slug" bind:value={form.slug} placeholder="meine-seite" required pattern="[a-z0-9][a-z0-9-]*" />
+        <label for="new-slug">{t('label.slug')}</label>
+        <input id="new-slug" bind:value={form.slug} placeholder={t('projects.slugPlaceholder')} required pattern="[a-z0-9][a-z0-9-]*" />
       </div>
       <div class="field">
-        <label for="new-title">Titel</label>
-        <input id="new-title" bind:value={form.title} placeholder="Meine Seite" required />
+        <label for="new-title">{t('label.title')}</label>
+        <input id="new-title" bind:value={form.title} placeholder={t('projects.titlePlaceholder')} required />
       </div>
       <div class="grid grid-2">
         <div class="field">
-          <label for="new-class">Klassifizierung</label>
+          <label for="new-class">{t('label.classification')}</label>
           <select id="new-class" bind:value={form.classification}>
             {#each CLASSIFICATIONS as c}
               <option value={c}>{classificationLabel(c)}</option>
@@ -261,9 +305,9 @@
           </select>
         </div>
         <div class="field">
-          <label for="new-profile">Sicherheitsprofil</label>
+          <label for="new-profile">{t('label.securityProfile')}</label>
           <select id="new-profile" bind:value={form.profile}>
-            <option value="">Standard</option>
+            <option value="">{t('profile.default')}</option>
             {#each PROFILES as p}
               <option value={p}>{profileLabel(p)}</option>
             {/each}
@@ -271,17 +315,17 @@
         </div>
       </div>
       <div class="field">
-        <label for="new-group-id">Gruppe</label>
+        <label for="new-group-id">{t('label.group')}</label>
         <select id="new-group-id" bind:value={form.group_id}>
-          <option value="">Keine Gruppe</option>
+          <option value="">{t('projects.noGroup')}</option>
           {#each groups as group (group.id)}
             <option value={group.id}>{group.name}</option>
           {/each}
         </select>
       </div>
       <div class="modal-actions">
-        <button type="button" onclick={() => (showCreate = false)}>Abbrechen</button>
-        <button type="submit" class="btn-primary">Erstellen</button>
+        <button type="button" onclick={() => (showCreate = false)}>{t('action.cancel')}</button>
+        <button type="submit" class="btn-primary">{t('action.create')}</button>
       </div>
     </form>
   </Modal>

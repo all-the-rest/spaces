@@ -192,6 +192,19 @@ export interface PreviewShare {
   url: string;
 }
 
+export interface LivePreview {
+  id: string;
+  project_id: string;
+  token?: string;
+  token_hash?: string;
+  expires_at: string;
+  revoked_at: string;
+  created_by: string;
+  label: string;
+  created_at: string;
+  url?: string;
+}
+
 export interface Asset {
   id: string;
   workspace_id: string;

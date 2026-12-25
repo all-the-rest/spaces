@@ -1,3 +1,5 @@
+import { i18n } from './i18n.svelte';
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -10,7 +12,7 @@ export function formatDate(value: string | undefined): string {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat('de-DE', {
+  return new Intl.DateTimeFormat(i18n.lang === 'en' ? 'en-GB' : 'de-DE', {
     dateStyle: 'short',
     timeStyle: 'short'
   }).format(date);
@@ -48,27 +50,27 @@ export const SCOPES = [
 
 export function classificationLabel(value: string): string {
   const map: Record<string, string> = {
-    UNCLASSIFIED: 'Nicht klassifiziert',
-    GREEN: 'Grün',
-    YELLOW: 'Gelb',
-    RED: 'Rot'
+    UNCLASSIFIED: i18n.t('classification.unclassified'),
+    GREEN: i18n.t('classification.green'),
+    YELLOW: i18n.t('classification.yellow'),
+    RED: i18n.t('classification.red')
   };
-  return (map[value] ?? value) || 'Nicht angegeben';
+  return (map[value] ?? value) || i18n.t('classification.none');
 }
 
 export function profileLabel(value: string): string {
   const map: Record<string, string> = {
-    static: 'Statisch (kein JS)',
-    interactive: 'Interaktiv (sandboxed)',
-    confidential: 'Vertraulich (isoliert)'
+    static: i18n.t('profile.static'),
+    interactive: i18n.t('profile.interactive'),
+    confidential: i18n.t('profile.confidential')
   };
-  return (map[value] ?? value) || 'Standard';
+  return (map[value] ?? value) || i18n.t('profile.default');
 }
 
 export function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === 'string') return err;
-  return 'Unerwarteter Fehler';
+  return i18n.t('error.unexpected');
 }
 
 export function shareUrl(shareHost: string, token: string): string {

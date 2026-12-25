@@ -2,6 +2,7 @@
   import { api } from '../api';
   import { buildDeletePatch, buildSavePatch } from '../diff';
   import { errorMessage, formatBytes } from '../format';
+  import { i18n } from '../i18n.svelte';
   import {
     allDirectoryPaths,
     buildTree,
@@ -20,6 +21,8 @@
     notify,
     onchanged
   }: { projectID: string; notify: Notify; onchanged: () => void } = $props();
+
+  const t = i18n.t;
 
   let manifest = $state<Manifest>([]);
   let loading = $state(false);
@@ -139,18 +142,18 @@
   async function save() {
     const path = isNewFile ? normalizeUploadPath(newPath) : selected;
     if (!path) {
-      notify('Dateipfad angeben.', 'warn');
+      notify(t('notify.pathRequired'), 'warn');
       return;
     }
     const patch = buildSavePatch(path, before, draft, baseSHA);
     if (!patch) {
-      notify('Keine Änderungen.');
+      notify(t('notify.noChanges'));
       return;
     }
     editorBusy = true;
     try {
       const result = await api.applyPatch(projectID, patch);
-      notify(`Gespeichert (Revision ${result.revision ?? '—'}).`);
+      notify(t('notify.saved', { revision: result.revision ?? '—' }));
       isNewFile = false;
       selected = path;
       await load(false);
@@ -165,11 +168,11 @@
 
   async function deleteSelected() {
     if (!selected || isNewFile) return;
-    if (!confirm(`„${selected}“ wirklich löschen?`)) return;
+    if (!confirm(t('confirm.deleteFile', { path: selected }))) return;
     editorBusy = true;
     try {
       const result = await api.applyPatch(projectID, buildDeletePatch(selected));
-      notify(`Gelöscht (Revision ${result.revision ?? '—'}).`);
+      notify(t('notify.deleted', { revision: result.revision ?? '—' }));
       closeEditor();
       await load(false);
       onchanged();
@@ -201,11 +204,11 @@
         });
         ok++;
       } catch (err) {
-        uploadStates = { ...uploadStates, [item.path]: `Fehler: ${errorMessage(err)}` };
+        uploadStates = { ...uploadStates, [item.path]: t('notify.uploadError', { message: errorMessage(err) }) };
       }
     }
     uploading = false;
-    notify(`${ok} von ${items.length} Dateien hochgeladen.`, ok === items.length ? 'info' : 'warn');
+    notify(t('notify.uploaded', { ok, total: items.length }), ok === items.length ? 'info' : 'warn');
     await load();
     onchanged();
   }
@@ -222,19 +225,19 @@
   <div class="stack">
     <div class="card">
       <div class="card-head">
-        <h3>Dateien</h3>
-        <button type="button" class="btn btn-sm" onclick={startNewFile}>+ Datei</button>
+        <h3>{t('files.title')}</h3>
+        <button type="button" class="btn btn-sm" onclick={startNewFile}>{t('files.newFileBtn')}</button>
       </div>
       <div class="field" style="margin-bottom: 0.65rem;">
-        <label for="file-filter">Pfad filtern</label>
+        <label for="file-filter">{t('files.filterPath')}</label>
         <input id="file-filter" type="search" bind:value={filter} placeholder="index.html, assets/…" />
       </div>
       {#if loading && manifest.length === 0}
-        <p class="muted small">Lade Dateien…</p>
+        <p class="muted small">{t('files.loading')}</p>
       {:else if visibleRows.length === 0}
-        <p class="muted small">Keine Dateien.</p>
+        <p class="muted small">{t('files.empty')}</p>
       {:else}
-        <div role="tree" aria-label="Dateibaum">
+        <div role="tree" aria-label={t('files.treeAria')}>
           {#each visibleRows as row (row.path)}
             <button
               type="button"
@@ -258,22 +261,22 @@
     </div>
 
     <div class="card">
-      <h3>Upload / Verzeichnis</h3>
+      <h3>{t('files.uploadDirTitle')}</h3>
       <div
         class={dragOver ? 'dropzone over' : 'dropzone'}
         role="region"
-        aria-label="Dateien hier ablegen"
+        aria-label={t('files.dropAria')}
         ondragover={(e) => { e.preventDefault(); dragOver = true; }}
         ondragleave={() => (dragOver = false)}
         ondrop={onDrop}
       >
-        <p class="small">Dateien oder ganze Ordner hierher ziehen</p>
+        <p class="small">{t('files.dropHint')}</p>
         <div class="row" style="justify-content: center;">
           <button type="button" class="btn btn-sm" disabled={uploading} onclick={() => fileInput.click()}>
-            Dateien wählen
+            {t('files.chooseFiles')}
           </button>
           <button type="button" class="btn btn-sm" disabled={uploading} onclick={() => dirInput.click()}>
-            Verzeichnis wählen
+            {t('files.chooseDir')}
           </button>
         </div>
         <input
@@ -311,23 +314,23 @@
   <div class="card">
     {#if isNewFile}
       <div class="card-head">
-        <h3>Neue Datei</h3>
-        <button type="button" class="btn btn-sm" onclick={closeEditor}>Abbrechen</button>
+        <h3>{t('files.newTitle')}</h3>
+        <button type="button" class="btn btn-sm" onclick={closeEditor}>{t('action.cancel')}</button>
       </div>
       <div class="field" style="margin-bottom: 0.75rem;">
-        <label for="new-file-path">Pfad</label>
+        <label for="new-file-path">{t('label.path')}</label>
         <input id="new-file-path" bind:value={newPath} placeholder="assets/style.css" />
       </div>
-      <textarea class="editor" bind:value={draft} aria-label="Dateiinhalt" placeholder="Inhalt…"></textarea>
+      <textarea class="editor" bind:value={draft} aria-label={t('files.contentAria')} placeholder={t('files.contentPlaceholder')}></textarea>
       <div class="row" style="margin-top: 0.75rem;">
-        <button type="button" class="btn-primary" disabled={editorBusy || !newPath.trim()} onclick={save}>Anlegen</button>
+        <button type="button" class="btn-primary" disabled={editorBusy || !newPath.trim()} onclick={save}>{t('action.create')}</button>
       </div>
     {:else if !selected}
-      <div class="empty">Datei auswählen oder neue Datei anlegen.</div>
+      <div class="empty">{t('files.selectOrCreate')}</div>
     {:else if !isText}
       <div class="card-head">
         <h3 class="mono">{selected}</h3>
-        <span class="badge">Binärdatei</span>
+        <span class="badge">{t('files.binary')}</span>
       </div>
       <p class="muted small">
         {selectedEntry?.mime || 'application/octet-stream'} · {formatBytes(selectedEntry?.size ?? 0)} · SHA-256
@@ -339,38 +342,38 @@
         target="_blank"
         rel="noopener noreferrer"
       >
-        Datei öffnen ↗
+        {t('files.openExt')}
       </a>
     {:else}
       <div class="card-head">
         <h3 class="mono">{selected}</h3>
         <span class="spacer"></span>
-        <span class="badge">{dirty ? 'Ungespeichert' : 'Gespeichert'}</span>
+        <span class="badge">{dirty ? t('status.unsaved') : t('status.saved')}</span>
       </div>
       <textarea
         class="editor"
         bind:value={draft}
-        aria-label={`Inhalt von ${selected}`}
+        aria-label={t('files.contentOf', { path: selected })}
         spellcheck="false"
       ></textarea>
       <div class="row" style="margin-top: 0.75rem;">
         <button type="button" class="btn-primary" disabled={editorBusy || !dirty} onclick={save}>
-          Speichern (Patch)
+          {t('action.savePatch')}
         </button>
         <button type="button" disabled={editorBusy || !dirty} onclick={() => (draft = before ?? '')}>
-          Verwerfen
+          {t('action.discard')}
         </button>
         <button type="button" class="btn-danger btn-sm" disabled={editorBusy} onclick={deleteSelected}>
-          Löschen
+          {t('action.delete')}
         </button>
-        <button type="button" class="btn btn-sm" onclick={loadRange}>Zeilenansicht</button>
+        <button type="button" class="btn btn-sm" onclick={loadRange}>{t('action.lineView')}</button>
       </div>
       {#if rangeView}
-        <div class="diff" style="margin-top: 0.85rem;" aria-label="Nummerierte Zeilen">
+        <div class="diff" style="margin-top: 0.85rem;" aria-label={t('files.numberedLines')}>
           {#each rangeView.lines as line, i}
             <span class="diff-line"><span class="muted">{rangeView.from + i}</span> {line}</span>
           {/each}
-          <span class="diff-line muted">— {rangeView.total_lines} Zeilen gesamt —</span>
+          <span class="diff-line muted">{t('files.totalLines', { count: rangeView.total_lines })}</span>
         </div>
       {/if}
     {/if}

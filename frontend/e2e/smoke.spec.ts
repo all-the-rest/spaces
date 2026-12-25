@@ -43,7 +43,21 @@ interface MockOptions {
   patchRequests?: unknown[];
   patchHeaders?: Record<string, string>[];
   shareRequests?: unknown[];
+  livePreviewRequests?: string[];
+  revokeRequests?: string[];
 }
+
+const livePreview = {
+  id: 'lvp_1',
+  project_id: 'prj_1',
+  token: 'a'.repeat(64),
+  url: `https://share.reisinger.pictures/live/${'a'.repeat(64)}/`,
+  expires_at: '2026-12-25T12:00:00.000000000Z',
+  revoked_at: '',
+  created_by: 'Admin',
+  label: 'Live preview',
+  created_at: '2026-12-25T11:50:00.000000000Z'
+};
 
 async function mockApi(page: Page, opts: MockOptions = {}) {
   await page.route('**/auth/me', (route) =>
@@ -100,6 +114,20 @@ async function mockApi(page: Page, opts: MockOptions = {}) {
   await page.route('**/api/v1/projects/prj_1/shares', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) })
   );
+  await page.route('**/api/v1/projects/prj_1/validate', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ valid: true, issues: [] }) })
+  );
+  await page.route('**/api/v1/projects/prj_1/deployments', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) })
+  );
+  await page.route('**/api/v1/projects/prj_1/live-preview', async (route) => {
+    opts.livePreviewRequests?.push(route.request().method());
+    await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(livePreview) });
+  });
+  await page.route('**/api/v1/live-previews/*/revoke', async (route) => {
+    opts.revokeRequests?.push(route.request().method());
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ revoked: true }) });
+  });
   await page.route('**/api/v1/shares', async (route) => {
     opts.shareRequests?.push(route.request().postDataJSON());
     await route.fulfill({
@@ -207,4 +235,53 @@ test('@regression null list responses do not break Domains/Stats views', { tag: 
   await page.getByRole('navigation', { name: 'Hauptnavigation' }).getByRole('button', { name: 'Statistik' }).click();
   await expect(page.getByText('Keine Projekte sichtbar.')).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test('@feature:live-preview create and revoke link', { tag: ['@feature:live-preview'] }, async ({ page }) => {
+  const livePreviewRequests: string[] = [];
+  const revokeRequests: string[] = [];
+  await mockApi(page, { livePreviewRequests, revokeRequests });
+  await page.goto('/#/projekt/prj_1/vveroeffentlichung');
+
+  await expect(page.getByRole('heading', { name: 'Veröffentlichung' })).toBeVisible();
+  await page.getByRole('button', { name: 'Live-Vorschau erstellen' }).click();
+
+  const link = page.getByRole('link', { name: livePreview.url });
+  await expect(link).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Widerrufen' })).toBeVisible();
+  expect(livePreviewRequests).toEqual(['POST']);
+
+  await page.getByRole('button', { name: 'Widerrufen' }).click();
+  await expect(link).toHaveCount(0);
+  expect(revokeRequests).toEqual(['POST']);
+});
+
+test('@feature:reload opt-in script hint in Admin UI', { tag: ['@feature:reload'] }, async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/#/projekt/prj_1/vveroeffentlichung');
+
+  await expect(page.getByRole('heading', { name: 'Veröffentlichung' })).toBeVisible();
+  await expect(page.getByText('Hinweis: Veröffentlichte Seiten können Aktualisierungshinweise aktivieren mit')).toBeVisible();
+  await expect(page.locator('code', { hasText: '/__spaces/reload.js' })).toContainText('data-spaces-reload="prompt"');
+});
+
+test('@feature:i18n switch between DE and EN', { tag: ['@feature:i18n'] }, async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/');
+
+  await expect(page.getByRole('heading', { name: 'Projekte' })).toBeVisible();
+  const toggle = page.getByRole('button', { name: 'Sprache umschalten (Deutsch / Englisch)' });
+  await expect(toggle).toHaveText('Sprache: DE');
+  await toggle.click();
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Projects' })).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+
+  const toggleEn = page.getByRole('button', { name: 'Switch language (German / English)' });
+  await expect(toggleEn).toHaveText('Language: EN');
+  await toggleEn.click();
+  await expect(page.getByRole('heading', { name: 'Projekte' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Hauptnavigation' }).getByRole('button', { name: 'Projekte' })).toBeVisible();
 });

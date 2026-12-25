@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api, ApiError, asArray, setCsrfToken } from './lib/api';
   import { errorMessage } from './lib/format';
+  import { i18n } from './lib/i18n.svelte';
   import type { AuthMe, NoticeKind, Notify, Project, Workspace } from './lib/types';
   import ProjectsView from './lib/views/ProjectsView.svelte';
   import ProjectDetail from './lib/views/ProjectDetail.svelte';
@@ -34,12 +35,14 @@
     }
   }
 
+  const t = i18n.t;
+
   const navItems: Array<[View, string]> = [
-    ['projekte', 'Projekte'],
-    ['assets', 'Assets'],
-    ['statistik', 'Statistik'],
-    ['mcp', 'MCP & Schlüssel'],
-    ['domains', 'Domains']
+    ['projekte', 'nav.projects'],
+    ['assets', 'nav.assets'],
+    ['statistik', 'nav.stats'],
+    ['mcp', 'nav.mcp'],
+    ['domains', 'nav.domains']
   ];
 
   let auth = $state<AuthMe | null>(null);
@@ -106,9 +109,9 @@
         await refresh();
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
-          bootError = 'Sitzung abgelaufen. Bitte erneut anmelden.';
+          bootError = t('error.sessionExpired');
         } else if (err instanceof ApiError && err.status === 403) {
-          bootError = 'Keine gültige Sitzung. Bitte anmelden oder API-Schlüssel verwenden.';
+          bootError = t('error.noSession');
         } else {
           bootError = errorMessage(err);
         }
@@ -131,7 +134,7 @@
     }
     setCsrfToken('');
     auth = null;
-    bootError = 'Abgemeldet. Bitte erneut anmelden.';
+    bootError = t('auth.loggedOut');
   }
 </script>
 
@@ -141,34 +144,42 @@
       <span class="brand-mark" aria-hidden="true">S</span>
       <span>Spaces</span>
     </a>
+    {#if auth && workspaces.length > 0}
+      <label for="workspace-select" class="small">{t('topbar.workspace')}</label>
+      <select
+        id="workspace-select"
+        value={workspaceID}
+        onchange={(e) => selectWorkspace(e.currentTarget.value)}
+      >
+        {#each workspaces as ws (ws.id)}
+          <option value={ws.id}>{ws.name}</option>
+        {/each}
+      </select>
+    {/if}
+    <span class="spacer"></span>
+    <button
+      type="button"
+      class="btn btn-sm"
+      aria-label={t('lang.aria')}
+      onclick={() => i18n.toggle()}
+    >
+      {t('lang.button')}
+    </button>
     {#if auth}
-      {#if workspaces.length > 0}
-        <label for="workspace-select" class="small">Workspace</label>
-        <select
-          id="workspace-select"
-          value={workspaceID}
-          onchange={(e) => selectWorkspace(e.currentTarget.value)}
-        >
-          {#each workspaces as ws (ws.id)}
-            <option value={ws.id}>{ws.name}</option>
-          {/each}
-        </select>
-      {/if}
-      <span class="spacer"></span>
       <span class="user-chip">{auth.principal.DisplayName || auth.principal.Email || auth.principal.UserID}</span>
-      <button type="button" class="btn btn-sm" onclick={logout}>Abmelden</button>
+      <button type="button" class="btn btn-sm" onclick={logout}>{t('action.logout')}</button>
     {/if}
   </header>
 
   {#if auth}
-    <nav class="nav" aria-label="Hauptnavigation">
+    <nav class="nav" aria-label={t('nav.aria')}>
       {#each navItems as [view, label]}
         <button
           type="button"
           aria-current={route.view === view || (view === 'projekte' && route.view === 'projekt') ? 'page' : undefined}
           onclick={() => navigate(`#/${view}`)}
         >
-          {label}
+          {t(label)}
         </button>
       {/each}
     </nav>
@@ -179,23 +190,23 @@
       <div class={`notice ${notice.kind === 'error' ? 'notice-error' : notice.kind === 'warn' ? 'notice-warn' : ''}`} role="status">
         <div class="notice-row">
           <span>{notice.message}</span>
-          <button type="button" class="btn-sm" aria-label="Meldung schließen" onclick={() => (notice = null)}>✕</button>
+          <button type="button" class="btn-sm" aria-label={t('action.closeNotice')} onclick={() => (notice = null)}>✕</button>
         </div>
       </div>
     {/if}
 
     {#if booting}
-      <div class="empty">Lade Verwaltung…</div>
+      <div class="empty">{t('boot.loading')}</div>
     {:else if !auth}
       <div class="login-box">
         <div class="card">
-          <h1 style="margin-bottom: 0.75rem;">Spaces-Verwaltung</h1>
-          <p class="muted">{bootError || 'Anmeldung erforderlich.'}</p>
+          <h1 style="margin-bottom: 0.75rem;">{t('login.title')}</h1>
+          <p class="muted">{bootError || t('login.required')}</p>
           {#if oidcEnabled}
-            <a class="btn btn-primary" href="/auth/oidc/redirect">Mit OIDC anmelden</a>
+            <a class="btn btn-primary" href="/auth/oidc/redirect">{t('login.oidc')}</a>
           {/if}
           <p class="muted small" style="margin-top: 1rem;">
-            Alternativ: Zugriff mit einem MCP-API-Schlüssel als Bearer-Token.
+            {t('login.apiKeyHint')}
           </p>
         </div>
       </div>
