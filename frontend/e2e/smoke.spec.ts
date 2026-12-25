@@ -241,7 +241,7 @@ test('@feature:live-preview create and revoke link', { tag: ['@feature:live-prev
   const livePreviewRequests: string[] = [];
   const revokeRequests: string[] = [];
   await mockApi(page, { livePreviewRequests, revokeRequests });
-  await page.goto('/#/projekt/prj_1/vveroeffentlichung');
+  await page.goto('/#/projekt/prj_1/veroeffentlichung');
 
   await expect(page.getByRole('heading', { name: 'Veröffentlichung' })).toBeVisible();
   await page.getByRole('button', { name: 'Live-Vorschau erstellen' }).click();
@@ -258,7 +258,7 @@ test('@feature:live-preview create and revoke link', { tag: ['@feature:live-prev
 
 test('@feature:reload opt-in script hint in Admin UI', { tag: ['@feature:reload'] }, async ({ page }) => {
   await mockApi(page);
-  await page.goto('/#/projekt/prj_1/vveroeffentlichung');
+  await page.goto('/#/projekt/prj_1/veroeffentlichung');
 
   await expect(page.getByRole('heading', { name: 'Veröffentlichung' })).toBeVisible();
   await expect(page.getByText('Hinweis: Veröffentlichte Seiten können Aktualisierungshinweise aktivieren mit')).toBeVisible();
