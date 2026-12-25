@@ -18,7 +18,9 @@ after independent verification confirmed command, manifest/MIME/hash and retry p
 
 ## Consequences
 - The CLI build requires Blood 0.0.22 and Clang 16+; local validation is focused
-  (`blood check`, `blood test`, `blood build`, `--version`/`--help`), full suites in CI.
+  (`blood check`, `blood test`, `blood build`, `--version`/`--help`); the Go,
+  frontend and E2E suites run in CI (Blood 0.0.22 + Clang 16+ is a local build
+  prerequisite, with no Blood compiler job in CI).
 - Blood v0.0.22 is pre-alpha with no backward compatibility before 1.0; `std.crypto`
   and `pkg/tls` are explicitly unaudited. This is an accepted user risk, not an
   endorsement of Blood's cryptography for production security.

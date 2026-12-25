@@ -99,8 +99,9 @@ store and the default `/spaces-blood-cli` binary are gitignored.
 
 Focused local validation is limited to `blood lint`, `blood check`, `blood test` (30 unit
 tests including globs2 MIME/hash parity, upload retry counts, UTF-8-safe redaction and
-stubbed HTTP client tests), `blood build`, and `--version` / `--help` smoke checks; full
-suites run in CI.
+stubbed HTTP client tests), `blood build`, and `--version` / `--help` smoke checks.
+The Go, frontend and Playwright E2E suites run in CI; there is no Blood compiler job
+in CI because Blood 0.0.22 + Clang 16+ is a local build prerequisite.
 
 **Alpha warning:** Blood v0.0.22 is pre-alpha with no backward compatibility before 1.0;
 `std.crypto` and `pkg/tls` are explicitly unaudited. This is an accepted user risk (#43,
