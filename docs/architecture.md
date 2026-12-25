@@ -48,7 +48,8 @@ installation
       │    ├── working manifest (path -> blob SHA-256, size, mime)
       │    ├── snapshots (immutable manifest + provenance + trigger + stats)
       │    ├── deployments (snapshot ref, slug, published_at, active flag)
-      │    └── shares (token hash, password hash, expires_at, revoked_at, snapshot/deployment ref)
+      │    ├── shares (token hash, password hash, expires_at, revoked_at, snapshot/deployment ref)
+      │    └── live_previews (token hash, expires_at, revoked_at, creator, label)
       ├── assets (versioned, tags, group, workspace_share flag)
       └── project_groups
  └── users (shared pool), memberships, oidc_identities, sessions, mcp_keys
@@ -93,6 +94,28 @@ workspace prefix. Projects can be moved or copied between workspaces; copies reu
   `confidential` (no external requests, noindex, no-store).
 - Every direct asset request (images, CSS, JS) passes the same permission/share check as
   `index.html`. HTTP Range, ETag and conditional requests are supported via streaming.
+
+## Live Preview Sessions & Reload Notifications
+
+- A live preview (`live_previews`, `create_live_preview` / `POST /projects/{id}/live-preview`)
+  creates a revocable, short-lived 256-bit token (SHA-256 hash stored) without creating a
+  snapshot. On `share.<domain>/live/<token>/`, a trusted Spaces-generated viewer loads
+  `/live/<token>/content/` in a sandbox iframe; every content request resolves the current
+  working manifest. No polling loops or snapshots per refresh.
+- A central on-demand event broker in `internal/core/live.go` holds mutex-protected
+  subscription maps (hard caps: 64 per key, 128 total) and broadcasts non-blocking signals
+  on `rev:<projectID>` after working-manifest commits and on `dep:<workspaceID>:<slug>`
+  after publish, unpublish and rollback commits. No per-project goroutines.
+- `GET /live/<token>/events` streams only the working revision (`{"revision":N}`) over SSE;
+  the viewer reloads its iframe on revision change. Expired/revoked tokens are rejected
+  before and during the stream, and cleaned up with other expired resources.
+- Published pages on `publish.*` can **opt in** to update notifications by including
+  `<script defer src="/__spaces/reload.js" data-spaces-reload="prompt"></script>`
+  (`auto` for automatic reload). The trusted static helper subscribes to
+  `/__spaces/events/<slug>` and SSE-streams only the active deployment ID; `prompt` shows
+  a German banner with a reload button, `auto` reloads with `_spaces_v=<id>`. Without the
+  tag, published content and its caching headers remain unchanged. `/__spaces/version/<slug>`
+  exposes the active deployment ID with `ETag` and `no-store`.
 
 ## Auth & Authorizations
 

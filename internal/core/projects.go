@@ -604,6 +604,7 @@ func (a *App) WriteFiles(p Principal, projectID, mode string, files []FileInput,
 	}
 	a.refreshRefcounts()
 	a.NotifyChange()
+	a.NotifyProjectRevision(projectID)
 	return rev, stats, nil
 }
 

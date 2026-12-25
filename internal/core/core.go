@@ -190,6 +190,8 @@ type App struct {
 	gcMu          sync.Mutex // serializes GC against blob-referencing commits
 	oidcMu        sync.Mutex
 	oidcCache     *oidcCacheEntry
+	liveMu        sync.Mutex
+	liveSubs      map[string]map[chan struct{}]struct{}
 	wakeScheduler func()
 }
 

@@ -65,6 +65,9 @@ func (s *Server) hostRouter(admin http.Handler) http.Handler {
 				s.ShareAuthPost(w, r)
 				return
 			}
+			if s.liveHandler(w, r, ws, kind) {
+				return
+			}
 			s.deliveryHandler(w, r, ws, kind)
 			return
 		}

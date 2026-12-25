@@ -25,6 +25,21 @@ They must not be able to reach management APIs, MCP or other projects' content.
   no Caddy change is required; a custom edge snippet must not re-add
   `X-Frame-Options: DENY` on publish hosts.
 - No server-side execution of uploaded files; only safe static MIME types are delivered.
+- Single controlled same-origin framing exception: on `share.*`, the Spaces-generated
+  trusted live-preview viewer at `/live/<token>/` embeds `/live/<token>/content/` with the
+  exact sandbox `sandbox="allow-same-origin"` — deliberately without `allow-scripts`,
+  `allow-forms` or `allow-top-navigation`. Only the content response omits
+  `X-Frame-Options` and sets `frame-ancestors 'self'` (plus `script-src 'none'`,
+  `form-action 'none'` and `private, no-store`), so cross-origin framing remains blocked
+  and untrusted project JS cannot execute. **Operators must not re-add a global
+  `X-Frame-Options: DENY` on `/live/<token>/content/` at the edge**, as that would break
+  the live preview while CSP `frame-ancestors 'self'` already enforces the restriction.
+  The viewer itself keeps `X-Frame-Options: DENY`, `frame-ancestors 'none'`,
+  `connect-src 'self'` and SSE; admin, API and MCP origins continue to deny all framing.
+  Revocation or expiry of an already-open `/live/<token>/events` stream takes effect on
+  the next revision notification (immediate re-validation, no heartbeat polling delay),
+  sending `event: ended` and closing the stream. Published pages are never rewritten by
+  the server; opt-in reload notifications use the static `/__spaces/reload.js` helper.
 
 ## Consequences
 Browser isolation is defense in depth, not a substitute for server-side authorization:

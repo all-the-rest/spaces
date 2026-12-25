@@ -130,12 +130,28 @@ func (a *App) PublishProject(p Principal, projectID, slug string, explicitConfir
 	// If manifest is identical to last snapshot, createSnapshotInternal returned zero Snapshot.
 	if snap.ID == "" {
 		var sid string
-		if err := a.DB.QueryRow(`SELECT id FROM snapshots WHERE project_id=? ORDER BY created_at DESC LIMIT 1`, projectID).Scan(&sid); err != nil {
+		if err := a.DB.QueryRow(`SELECT id FROM snapshots WHERE project_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, projectID).Scan(&sid); err != nil {
 			return Deployment{}, Snapshot{}, err
 		}
 		snap, err = a.GetSnapshot(p, sid)
 		if err != nil {
 			return Deployment{}, Snapshot{}, err
+		}
+	}
+	// Identity deployments with unchanged content must not create a new deployment
+	// or notify open pages.
+	active, err := scanDeployment(a.DB.QueryRow(`SELECT `+deploymentCols+`
+		FROM deployments WHERE project_id=? AND slug=? AND active=1 LIMIT 1`, projectID, slug))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Deployment{}, Snapshot{}, err
+	}
+	if err == nil {
+		activeSnap, snapErr := GetSnapshotByID(a.DB, active.SnapshotID)
+		if snapErr != nil {
+			return Deployment{}, Snapshot{}, snapErr
+		}
+		if activeSnap.ManifestHash == snap.ManifestHash {
+			return active, snap, nil
 		}
 	}
 	publishURL := "https://" + w.PublishHost + "/" + slug + "/"
@@ -158,6 +174,7 @@ func (a *App) PublishProject(p Principal, projectID, slug string, explicitConfir
 	if err := tx.Commit(); err != nil {
 		return Deployment{}, Snapshot{}, err
 	}
+	a.NotifyDeploymentChange(w.ID, dep.Slug)
 	return dep, snap, nil
 }
 
@@ -165,15 +182,33 @@ func (a *App) UnpublishProject(p Principal, projectID string) (int64, error) {
 	if !p.Has("deployments:write") {
 		return 0, ErrForbidden
 	}
-	if _, err := a.GetProject(p, projectID); err != nil {
+	pr, err := a.GetProject(p, projectID)
+	if err != nil {
 		return 0, err
 	}
+	rows, err := a.DB.Query(`SELECT DISTINCT slug FROM deployments WHERE project_id=? AND active=1`, projectID)
+	if err != nil {
+		return 0, err
+	}
+	var slugs []string
+	for rows.Next() {
+		var slug string
+		if rows.Scan(&slug) == nil {
+			slugs = append(slugs, slug)
+		}
+	}
+	rows.Close()
 	res, err := a.DB.Exec(`UPDATE deployments SET active=0 WHERE project_id=? AND active=1`, projectID)
 	if err != nil {
 		return 0, err
 	}
+	for _, slug := range slugs {
+		a.NotifyDeploymentChange(pr.WorkspaceID, slug)
+	}
 	return res.RowsAffected()
 }
+
+const deploymentCols = `id,project_id,snapshot_id,slug,publish_url,active,created_at`
 
 func scanDeployment(row interface{ Scan(...any) error }) (Deployment, error) {
 	var d Deployment
@@ -224,6 +259,18 @@ func (a *App) RollbackDeployment(p Principal, deploymentID string) (Deployment, 
 	if err != nil {
 		return Deployment{}, fmt.Errorf("%w: no previous deployment to roll back to", ErrNotFound)
 	}
+	// Compare content hashes of the active deployment and the predecessor: an
+	// identity rollback must not notify open pages.
+	var activeHash, prevHash string
+	if active, err := scanDeployment(a.DB.QueryRow(`SELECT `+deploymentCols+`
+		FROM deployments WHERE project_id=? AND slug=? AND active=1 LIMIT 1`, cur.ProjectID, cur.Slug)); err == nil {
+		if s, err := GetSnapshotByID(a.DB, active.SnapshotID); err == nil {
+			activeHash = s.ManifestHash
+		}
+	}
+	if s, err := GetSnapshotByID(a.DB, prev.SnapshotID); err == nil {
+		prevHash = s.ManifestHash
+	}
 	tx, err := a.DB.Begin()
 	if err != nil {
 		return Deployment{}, err
@@ -237,6 +284,11 @@ func (a *App) RollbackDeployment(p Principal, deploymentID string) (Deployment, 
 	}
 	if err := tx.Commit(); err != nil {
 		return Deployment{}, err
+	}
+	if activeHash != prevHash {
+		var workspaceID string
+		_ = a.DB.QueryRow(`SELECT workspace_id FROM projects WHERE id=?`, cur.ProjectID).Scan(&workspaceID)
+		a.NotifyDeploymentChange(workspaceID, prev.Slug)
 	}
 	prev.Active = true
 	return prev, nil

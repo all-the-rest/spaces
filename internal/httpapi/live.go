@@ -1,0 +1,382 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/all-the-rest/spaces/internal/config"
+	"github.com/all-the-rest/spaces/internal/core"
+)
+
+const (
+	sseHeartbeat = 15 * time.Second
+	sseMaxStream = 30 * time.Minute
+)
+
+// liveHandler dispatches live-preview and reload-helper endpoints before generic
+// delivery, only on the origin that owns them. It reports whether it handled r.
+func (s *Server) liveHandler(w http.ResponseWriter, r *http.Request, ws config.WorkspaceConfig, kind string) bool {
+	switch {
+	case kind == "share" && strings.HasPrefix(r.URL.Path, "/live/"):
+		s.livePreviewHandler(w, r)
+		return true
+	case kind == "publish" && strings.HasPrefix(r.URL.Path, "/__spaces/"):
+		s.spacesReloadHandler(w, r, ws)
+		return true
+	}
+	return false
+}
+
+func (s *Server) livePreviewHandler(w http.ResponseWriter, r *http.Request) {
+	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/live/"), "/", 2)
+	token := parts[0]
+	rest := ""
+	if len(parts) > 1 {
+		rest = parts[1]
+	}
+	if token == "" {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case rest == "" || rest == "/":
+		s.livePreviewViewer(w, r, token)
+	case rest == "events":
+		s.livePreviewEvents(w, r, token)
+	case rest == "content" || strings.HasPrefix(rest, "content/"):
+		sub := strings.TrimPrefix(strings.TrimPrefix(rest, "content"), "/")
+		s.livePreviewContent(w, r, token, sub)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// livePreviewViewer serves a Spaces-controlled trusted HTML viewer (no user content).
+func (s *Server) livePreviewViewer(w http.ResponseWriter, r *http.Request, token string) {
+	lp, err := s.App.ResolveLivePreview(token)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_, pr, _, err := s.App.LivePreviewManifest(lp)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	t := html.EscapeString(token)
+	name := html.EscapeString(pr.Title)
+	if name == "" {
+		name = html.EscapeString(pr.Slug)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+	fmt.Fprintf(w, `<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spaces — Live-Vorschau · %s</title>
+<style>body{margin:0;font:14px system-ui,sans-serif;background:#18181b;color:#fafafa}header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.5rem .85rem;background:#111114;border-bottom:1px solid #3f3f46}#status{font-weight:600}#status.expired{color:#fca5a5}iframe{display:block;width:100vw;height:calc(100vh - 2.75rem);border:0;background:#fff}</style>
+</head><body data-token="%s" data-revision="%d">
+<header><span id="status">Live · Revision %d</span><span class="muted">%s</span></header>
+<iframe id="p" src="/live/%s/content/" sandbox="allow-same-origin" title="Live-Vorschau"></iframe>
+<script>
+(function(){
+  var token=document.body.dataset.token, frame=document.getElementById('p'), status=document.getElementById('status'), last=Number(document.body.dataset.revision);
+  var es=new EventSource('/live/'+token+'/events');
+  es.addEventListener('rev',function(ev){
+    try{var d=JSON.parse(ev.data);var rev=Number(d.revision);
+      if(isFinite(rev)&&rev!==last){last=rev;frame.src='/live/'+token+'/content/?rev='+rev;status.textContent='Live · Revision '+rev;status.classList.remove('expired');}
+    }catch(e){}
+  });
+  es.onerror=function(){es.close();status.textContent='Vorschau abgelaufen';status.classList.add('expired');};
+})();
+</script></body></html>`, name, t, pr.CurrentRevision, pr.CurrentRevision, name, t)
+}
+
+// livePreviewContent resolves the current working manifest for every request.
+func (s *Server) livePreviewContent(w http.ResponseWriter, r *http.Request, token, sub string) {
+	lp, err := s.App.ResolveLivePreview(token)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	manifest, _, _, err := s.App.LivePreviewManifest(lp)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if sub == "" || strings.HasSuffix(sub, "/") {
+		sub += "index.html"
+	}
+	entry, ok := manifest.Find(sub)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	f, _, err := s.App.Blob.Open(entry.SHA256)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	// Controlled framing exception: only the same-origin trusted viewer may frame
+	// this content; uploaded JS stays blocked by script-src 'none'.
+	w.Header().Del("X-Frame-Options")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'")
+	serveStream(w, r, f, entry, "private, no-store")
+}
+
+// livePreviewEvents streams only the current working revision over SSE.
+// Token validity and classification are re-checked on every notification so
+// revocation terminates an already-open stream immediately.
+func (s *Server) livePreviewEvents(w http.ResponseWriter, r *http.Request, token string) {
+	lp, err := s.App.ResolveLivePreview(token)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	ch, cancel, err := s.App.SubscribeProjectErr(lp.ProjectID)
+	if err != nil {
+		http.Error(w, "too many subscribers", http.StatusTooManyRequests)
+		return
+	}
+	defer cancel()
+	ctx := r.Context()
+	if exp := core.ParseTime(lp.ExpiresAt); !exp.IsZero() {
+		var cancelDeadline context.CancelFunc
+		ctx, cancelDeadline = context.WithDeadline(ctx, exp)
+		defer cancelDeadline()
+	}
+	// Cap stream lifetime even when SPACES_TEMP_URL_TTL is very large.
+	var cancelMax context.CancelFunc
+	ctx, cancelMax = context.WithTimeout(ctx, sseMaxStream)
+	defer cancelMax()
+	_, _, rev, err := s.App.LivePreviewManifest(lp)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	setSSEHeaders(w)
+	if writeSSE(w, "rev", map[string]any{"revision": rev}) != nil {
+		return
+	}
+	flushSSE(w)
+	ticker := time.NewTicker(sseHeartbeat)
+	defer ticker.Stop()
+	ended := func() {
+		if writeSSE(w, "ended", map[string]string{"reason": "unavailable"}) == nil {
+			flushSSE(w)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			// No DB polling on heartbeat; expiry is enforced by the context deadline.
+			if writeKeepalive(w) != nil {
+				return
+			}
+			flushSSE(w)
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+			if _, err := s.App.ResolveLivePreview(token); err != nil {
+				ended()
+				return
+			}
+			if err := s.App.ExternalAllowed(lp.ProjectID, true); err != nil && core.IsClassified(err) {
+				ended()
+				return
+			}
+			next, err := s.App.Revision(lp.ProjectID)
+			if err != nil {
+				ended()
+				return
+			}
+			if next != rev {
+				rev = next
+				if writeSSE(w, "rev", map[string]any{"revision": rev}) != nil {
+					return
+				}
+				flushSSE(w)
+			}
+		}
+	}
+}
+
+func (s *Server) spacesReloadHandler(w http.ResponseWriter, r *http.Request, ws config.WorkspaceConfig) {
+	path := strings.TrimPrefix(r.URL.Path, "/__spaces/")
+	switch {
+	case path == "reload.js":
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		fmt.Fprint(w, reloadScript)
+	case strings.HasPrefix(path, "version/"):
+		slug := strings.TrimPrefix(path, "version/")
+		if slug == "" || strings.Contains(slug, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		dep, err := s.App.ActiveDeployment(ws.ID, slug)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.App.ExternalAllowed(dep.ProjectID, true); err != nil && core.IsClassified(err) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("ETag", `"`+dep.ID+`"`)
+		_ = json.NewEncoder(w).Encode(map[string]string{"deployment_id": dep.ID})
+	case strings.HasPrefix(path, "events/"):
+		slug := strings.TrimPrefix(path, "events/")
+		if slug == "" || strings.Contains(slug, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		s.deploymentEvents(w, r, ws.ID, slug)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// deploymentEvents streams only the active deployment ID over SSE.
+func (s *Server) deploymentEvents(w http.ResponseWriter, r *http.Request, workspaceID, slug string) {
+	// Subscribe before reading initial state to avoid a TOCTOU gap.
+	ch, cancel, err := s.App.SubscribeDeploymentErr(workspaceID, slug)
+	if err != nil {
+		http.Error(w, "too many subscribers", http.StatusTooManyRequests)
+		return
+	}
+	defer cancel()
+	ctx, expire := context.WithTimeout(r.Context(), sseMaxStream)
+	defer expire()
+	dep, err := s.App.ActiveDeployment(workspaceID, slug)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.App.ExternalAllowed(dep.ProjectID, true); err != nil && core.IsClassified(err) {
+		http.NotFound(w, r)
+		return
+	}
+	setSSEHeaders(w)
+	lastSent := dep.ID
+	if writeSSE(w, "deployment", map[string]string{"deployment_id": lastSent}) != nil {
+		return
+	}
+	flushSSE(w)
+	ticker := time.NewTicker(sseHeartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if writeKeepalive(w) != nil {
+				return
+			}
+			flushSSE(w)
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+			nextDep, err := s.App.ActiveDeployment(workspaceID, slug)
+			if err != nil {
+				// Deactivated: emit empty ID once and release the broker slot.
+				if lastSent != "" {
+					if writeSSE(w, "deployment", map[string]string{"deployment_id": ""}) == nil {
+						flushSSE(w)
+					}
+				}
+				return
+			}
+			if err := s.App.ExternalAllowed(nextDep.ProjectID, true); err != nil && core.IsClassified(err) {
+				if writeSSE(w, "ended", map[string]string{"reason": "unavailable"}) == nil {
+					flushSSE(w)
+				}
+				return
+			}
+			if nextDep.ID != lastSent {
+				lastSent = nextDep.ID
+				if writeSSE(w, "deployment", map[string]string{"deployment_id": lastSent}) != nil {
+					return
+				}
+				flushSSE(w)
+			}
+		}
+	}
+}
+
+func setSSEHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
+func writeSSE(w http.ResponseWriter, event string, data any) error {
+	b, _ := json.Marshal(data)
+	_, err := io.WriteString(w, "event: "+event+"\ndata: "+string(b)+"\n\n")
+	return err
+}
+
+func writeKeepalive(w http.ResponseWriter) error {
+	_, err := io.WriteString(w, ": keepalive\n\n")
+	return err
+}
+
+func flushSSE(w http.ResponseWriter) {
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// reloadScript is trusted, static Spaces code served on publish origins only.
+const reloadScript = `(function(){
+  var script=document.currentScript;
+  var mode=(script&&script.dataset&&script.dataset.spacesReload)||'prompt';
+  var slug=(window.location.pathname.split('/')[1]||'');
+  if(!slug)return;
+  var initial=null;
+  function targetUrl(id){var u=new URL(window.location.href);u.searchParams.set('_spaces_v',id);return u.href;}
+  function banner(id){
+    if(document.getElementById('spaces-reload-banner'))return;
+    var box=document.createElement('div');box.id='spaces-reload-banner';
+    box.setAttribute('role','status');box.setAttribute('aria-live','polite');
+    box.style.cssText='position:fixed;bottom:1rem;right:1rem;z-index:2147483647;background:#111;color:#fff;padding:.75rem 1rem;border-radius:.5rem;font:14px system-ui,sans-serif;box-shadow:0 2px 12px rgba(0,0,0,.3);display:flex;gap:.75rem;align-items:center';
+    var text=document.createElement('span');text.textContent='Neue Version verfügbar';
+    var btn=document.createElement('button');btn.type='button';btn.textContent='Neu laden';
+    btn.style.cssText='background:#fff;color:#111;border:0;border-radius:.25rem;padding:.35rem .7rem;font:inherit;cursor:pointer';
+    btn.addEventListener('click',function(){window.location.href=targetUrl(id);});
+    box.appendChild(text);box.appendChild(btn);document.body.appendChild(box);
+  }
+  var es=new EventSource('/__spaces/events/'+encodeURIComponent(slug));
+  es.addEventListener('deployment',function(ev){
+    var data;try{data=JSON.parse(ev.data);}catch(e){return;}
+    var id=data&&typeof data.deployment_id==='string'?data.deployment_id:'';
+    if(initial===null){initial=id;return;}
+    if(id===initial)return;
+    initial=id;
+    if(!id)return;
+    if(mode==='auto'){window.location.href=targetUrl(id);}else{banner(id);}
+  });
+})();
+`

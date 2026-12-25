@@ -369,6 +369,25 @@ func (s *Server) restHandler() http.Handler {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"token": sh.Token, "expires_at": sh.ExpiresAt, "url": s.App.PreviewURL(sh)})
 	})
+	mut("POST", "/projects/{id}/live-preview", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
+		lp, err := s.App.CreateLivePreview(p, r.PathValue("id"))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		lp.TokenHash = ""
+		writeJSON(w, http.StatusCreated, struct {
+			core.LivePreview
+			URL string `json:"url"`
+		}{LivePreview: lp, URL: s.App.LivePreviewURL(lp)})
+	})
+	mut("POST", "/live-previews/{id}/revoke", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
+		if err := s.App.RevokeLivePreview(p, r.PathValue("id")); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
+	})
 	get("/projects/{id}/deployments", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
 		deps, err := s.App.ListDeployments(p, r.PathValue("id"))
 		if err != nil {

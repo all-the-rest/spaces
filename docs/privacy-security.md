@@ -25,6 +25,10 @@ retention decisions, processor agreements and risk assessment.
   stored as SHA-256 hashes.
 - Temporary upload files and abandoned upload sessions expire and are purged; no permanent
   keys in URLs.
+- Live-preview tokens are 256-bit random values stored only as SHA-256 hashes, expire after
+  `SPACES_TEMP_URL_TTL`, can be revoked immediately and are served with
+  `Cache-Control: private, no-store` and `X-Robots-Tag: noindex, nofollow, noarchive`.
+  Revoked/expired sessions are purged by the central expired-resource cleanup.
 
 ## Confidentiality classifications
 
@@ -70,6 +74,14 @@ project references the same blob. This is expected dedup behavior and is reporte
 Uploaded HTML/JS is untrusted: no server-side execution, isolated origins (`publish.*`,
 `share.*`), security profiles (`static`, `interactive`, `confidential`), CSP, no-sniff,
 frame denial, and per-request authorization for every direct file request.
+
+Live-preview SSE streams (`/live/<token>/events`, `/__spaces/events/<slug>`) carry only
+revision or deployment IDs — never file contents, credentials or personal data — and are
+bounded by a central subscription cap (64 per key, 128 total) plus a 15-second heartbeat.
+The opt-in reload helper `/__spaces/reload.js` is served only on `publish.*` as trusted
+static Spaces code (no cookies, tokens or external requests); pages using the `static`
+CSP profile block it via `script-src 'none'`, while `interactive` and `confidential`
+allow same-origin scripts. Published content caching remains unchanged.
 
 ## Operator decisions
 
