@@ -80,8 +80,31 @@ tar -czf "$STAGE/blobs.tar.gz" -C "$DATA_DIR" "${tar_entries[@]}" \
   || die "tar of blobs failed"
 tar -tzf "$STAGE/blobs.tar.gz" >/dev/null || die "blobs archive verification failed"
 
+# Refuse to silently produce an unrestorable backup: if the database stores
+# revealable MCP secrets but the key file is absent, fail instead of writing
+# a backup whose ciphertexts could never be decrypted again.
+stored_secrets="$(sqlite3 "$STAGE/spaces.db" "SELECT count(*) FROM mcp_keys WHERE secret_ciphertext <> '';" 2>/dev/null || true)"
+case "$stored_secrets" in
+  ''|*[!0-9]*) : ;; # pre-0003 database: no such column, nothing to protect
+  0) : ;;
+  *) [ -f "$DATA_DIR/mcp-secrets.key" ] || die "database stores $stored_secrets MCP secrets but $DATA_DIR/mcp-secrets.key is missing" ;;
+esac
+
+# 2b. Recoverable MCP secret key (AES-GCM key for audited URL reveals). Without
+# this file a restored database keeps authenticating hashed keys but stored
+# reveal ciphertexts cannot be decrypted; fail closed rather than lose it.
+manifest_files=(spaces.db blobs.tar.gz)
+mcp_secret_key=absent
+if [ -f "$DATA_DIR/mcp-secrets.key" ]; then
+  [ -r "$DATA_DIR/mcp-secrets.key" ] || die "cannot read $DATA_DIR/mcp-secrets.key"
+  cp -- "$DATA_DIR/mcp-secrets.key" "$STAGE/mcp-secrets.key" || die "copy of mcp-secrets.key failed"
+  chmod 0600 "$STAGE/mcp-secrets.key"
+  manifest_files+=(mcp-secrets.key)
+  mcp_secret_key=mcp-secrets.key
+fi
+
 # 3. Checksums + metadata.
-(cd "$STAGE" && sha256sum spaces.db blobs.tar.gz > manifest.sha256)
+(cd "$STAGE" && sha256sum "${manifest_files[@]}" > manifest.sha256)
 (cd "$STAGE" && sha256sum -c --status manifest.sha256) || die "checksum verification failed"
 
 blob_count="$(find "$DATA_DIR/blobs" -type f | wc -l | tr -d ' ')"
@@ -95,6 +118,7 @@ blob_count="$(find "$DATA_DIR/blobs" -type f | wc -l | tr -d ' ')"
   echo "blobs_archive_bytes=$(stat -c %s "$STAGE/blobs.tar.gz")"
   echo "sqlite_integrity=$integrity"
   echo "archive_entries=${tar_entries[*]}"
+  echo "mcp_secret_key=$mcp_secret_key"
   echo "git_sha=$(git -C "$(dirname -- "$(dirname -- "${BASH_SOURCE[0]}")")" rev-parse HEAD 2>/dev/null || echo unknown)"
 } > "$STAGE/meta.txt"
 

@@ -176,7 +176,7 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, core.ErrForbidden)
 		return
 	}
-	if err := s.requireCSRF(r, p); err != nil {
+	if err := s.requireCSRF(r, p, true); err != nil {
 		writeErr(w, core.ErrForbidden)
 		return
 	}
@@ -247,6 +247,7 @@ func (s *Server) authSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	key.URL = s.mcpURL(r, key.Key)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, key)
 }

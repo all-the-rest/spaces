@@ -125,6 +125,7 @@ var routeSummaries = map[string]string{
 	"GET /keys":                         "List MCP access keys (admin)",
 	"POST /keys":                        "Create MCP access key (admin)",
 	"DELETE /keys/{id}":                 "Revoke MCP access key (admin)",
+	"POST /keys/{id}/secret":            "Reveal MCP access URL (audited, rate-limited, no-store)",
 	"POST /setup-link":                  "Create one-time MCP setup token (admin)",
 	"GET /openapi.yaml":                 "OpenAPI 3.1 specification",
 }
@@ -268,4 +269,8 @@ var openAPIPaths = `paths:
     post: {summary: Create MCP access key, responses: {'201': {description: Key}}}
   /keys/{id}:
     delete: {summary: Revoke key, responses: {'200': {description: Revoked}}}
+  /keys/{id}/secret:
+    post:
+      summary: Reveal MCP access URL (audited, rate-limited, no-store)
+      responses: {'200': {description: Secret URL and reveal metadata}, '404': {description: Not revealable}, '429': {description: Rate limited}}
 `

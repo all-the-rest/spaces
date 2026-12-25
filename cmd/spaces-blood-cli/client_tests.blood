@@ -61,6 +61,11 @@ test "redact_secrets strips repeated query tokens, bearer values and API errors"
     assert !api_err.message.contains("TOK3")
 }
 
+test "redact_secrets strips random MCP URL secrets" {
+    let redacted = redact_secrets("POST https://spaces.all-the.rest/mcp/SUPERSECRET failed")
+    assert redacted == "POST https://spaces.all-the.rest/mcp/<redacted> failed"
+}
+
 test "redact_secrets is UTF-8 safe on non-ASCII input" {
     let clean = redact_secrets("éééé Bearer secret?token=abc")
     assert !clean.contains("secret")

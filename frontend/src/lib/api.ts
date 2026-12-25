@@ -1,5 +1,6 @@
 import type {
   APIKey,
+  APIKeyReveal,
   Asset,
   AssetVersion,
   AuthMe,
@@ -355,6 +356,8 @@ export const api = {
   keys: () => getList<APIKey>('/api/v1/keys'),
   createKey: (body: CreateKeyBody) => post<APIKey>('/api/v1/keys', body),
   revokeKey: (id: string) => del<{ revoked: boolean }>(`/api/v1/keys/${encodeURIComponent(id)}`),
+  revealKey: (id: string) =>
+    post<APIKeyReveal>(`/api/v1/keys/${encodeURIComponent(id)}/secret`),
   setupLink: () => post<{ setup_token: string; redeem_endpoint: string }>('/api/v1/setup-link')
 };
 

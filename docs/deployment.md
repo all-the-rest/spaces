@@ -1,7 +1,8 @@
 # Deployment
 
 Spaces runs as one static Go binary in one container with a single persistent
-data directory (`/data`, SQLite in WAL mode + content-addressed `blobs/`). There
+data directory (`/data`, SQLite in WAL mode, content-addressed `blobs/` and the
+0600 `mcp-secrets.key` used only to encrypt recoverable MCP URL secrets). There
 is no Node.js, Redis, external database or object store in production.
 
 ## Delivery chain (CI -> GHCR -> deploy-agent)

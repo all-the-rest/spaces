@@ -103,6 +103,29 @@ describe('api client', () => {
     expect((init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-live');
   });
 
+  it('reveals a key URL with POST and returns reveal metadata', async () => {
+    setCsrfToken('csrf-reveal');
+    const reveal = {
+      key_id: 'key_1',
+      secret: 'a'.repeat(64),
+      url: `https://spaces.all-the.rest/mcp/${'a'.repeat(64)}`,
+      revealed_at: '2026-12-25T12:00:00.000000000Z',
+      reveal_count: 2
+    };
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(reveal)
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await api.revealKey('key/1')).toEqual(reveal);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/keys/key%2F1/secret');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-reveal');
+  });
+
   it('raises ApiError on failing responses', async () => {
     vi.stubGlobal(
       'fetch',

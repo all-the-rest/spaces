@@ -45,6 +45,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /oauth/register", s.oauthRegister)
 	mux.HandleFunc("POST /share-auth/{token}", s.ShareAuthPost)
 	mux.Handle("/mcp", s.MCP)
+	mux.Handle("/mcp/{secret}", s.MCP)
+	mux.Handle("/mcp/{secret}/{$}", s.MCP)
 	mux.Handle("/api/v1/", http.StripPrefix("/api/v1", s.restHandler()))
 	mux.HandleFunc("/", s.rootHandler)
 
@@ -129,7 +131,17 @@ func (s *Server) Authenticate(r *http.Request) (core.Principal, error) {
 	return core.Principal{}, core.ErrForbidden
 }
 
-func (s *Server) requireCSRF(r *http.Request, p core.Principal) error {
+// AuthenticateMCP resolves MCP credentials from the random URL secret
+// (/mcp/<secret>), a Bearer API key, or a browser session. A path secret is
+// authoritative: a wrong URL secret never falls back to another credential.
+func (s *Server) AuthenticateMCP(r *http.Request) (core.Principal, error) {
+	if secret := r.PathValue("secret"); secret != "" {
+		return s.App.AuthenticateAPIKey(secret)
+	}
+	return s.Authenticate(r)
+}
+
+func (s *Server) requireCSRF(r *http.Request, p core.Principal, allowNullOrigin bool) error {
 	if p.Source == "mcp_key" || p.Source == "oauth" {
 		return nil
 	}
@@ -153,7 +165,11 @@ func (s *Server) requireCSRF(r *http.Request, p core.Principal) error {
 		if s.App.Cfg.Dev && r.TLS == nil {
 			expected = "http://" + r.Host
 		}
-		if origin != expected {
+		// Only the OAuth consent form may arrive with an opaque "Origin: null"
+		// (Referrer-Policy: no-referrer; confirmed with ChatGPT's login POST).
+		// The allowance is scoped to that endpoint — every other mutating
+		// route keeps strict origin equality (defense in depth).
+		if origin != expected && !(allowNullOrigin && origin == "null") {
 			return core.ErrForbidden
 		}
 	}
@@ -182,6 +198,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		status, code = http.StatusForbidden, "classification_blocked"
 	case errors.Is(err, core.ErrTooLarge):
 		status, code = http.StatusRequestEntityTooLarge, "too_large"
+	case errors.Is(err, core.ErrRateLimited):
+		status, code = http.StatusTooManyRequests, "rate_limited"
 	}
 	var pc *core.PatchConflict
 	if errors.As(err, &pc) {
@@ -214,7 +232,7 @@ func (s *Server) authHandle(mutating bool, h handlerFunc) http.HandlerFunc {
 			return
 		}
 		if mutating {
-			if err := s.requireCSRF(r, p); err != nil {
+			if err := s.requireCSRF(r, p, false); err != nil {
 				writeErr(w, core.ErrForbidden)
 				return
 			}

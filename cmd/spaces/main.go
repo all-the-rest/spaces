@@ -34,22 +34,11 @@ func main() {
 	defer cancel()
 	app.StartScheduler(ctx)
 
-	authenticate := func(r *http.Request) (core.Principal, error) {
-		auth := r.Header.Get("Authorization")
-		if len(auth) > 7 && auth[:7] == "Bearer " {
-			return app.AuthenticateAPIKey(auth[7:])
-		}
-		if c, err := r.Cookie("spaces_session"); err == nil {
-			return app.AuthenticateSession(c.Value)
-		}
-		return core.Principal{}, core.ErrForbidden
-	}
-
 	srv := &httpapi.Server{
 		App: app,
-		MCP: mcp.Handler(app, authenticate),
 		UI:  ui.Handler(),
 	}
+	srv.MCP = mcp.Handler(app, srv.AuthenticateMCP)
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

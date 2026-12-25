@@ -285,3 +285,157 @@ test('@feature:i18n switch between DE and EN', { tag: ['@feature:i18n'] }, async
   await expect(page.getByRole('heading', { name: 'Projekte' })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Hauptnavigation' }).getByRole('button', { name: 'Projekte' })).toBeVisible();
 });
+
+test('@feature:mcp-url grouped permissions, reveal and repeated copy', { tag: ['@feature:mcp-url'] }, async ({ page }) => {
+  const secret = 'b'.repeat(64);
+  const url = `https://spaces.all-the-rest/mcp/${secret}`;
+  const createdUrl = `https://spaces.all-the-rest/mcp/${'c'.repeat(64)}`;
+  const revealCounts = { value: 0 };
+  const createBodies: unknown[] = [];
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await mockApi(page);
+  await page.route('**/api/v1/keys', async (route) => {
+    if (route.request().method() === 'POST') {
+      createBodies.push(route.request().postDataJSON());
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'key_new',
+          user_id: 'usr_admin',
+          name: 'ChatGPT',
+          key: 'c'.repeat(64),
+          url: createdUrl,
+          scopes: ['projects:read', 'files:read', 'files:write'],
+          expires_at: '',
+          revoked_at: '',
+          last_used_at: '',
+          created_at: '2026-12-25T12:00:00Z',
+          secret_available: true
+        })
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: 'key_1',
+          user_id: 'usr_admin',
+          name: 'ChatGPT',
+          scopes: ['projects:read', 'files:read'],
+          expires_at: '',
+          revoked_at: '',
+          last_used_at: '',
+          created_at: '2026-12-25T12:00:00Z',
+          secret_available: true
+        },
+        {
+          id: 'key_legacy',
+          user_id: 'usr_admin',
+          name: 'Alt',
+          scopes: ['projects:read'],
+          expires_at: '',
+          revoked_at: '',
+          last_used_at: '',
+          created_at: '2026-12-24T12:00:00Z',
+          secret_available: false
+        }
+      ])
+    });
+  });
+  await page.route('**/api/v1/keys/key_1/secret', async (route) => {
+    revealCounts.value += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        key_id: 'key_1',
+        secret,
+        url,
+        revealed_at: '2026-12-25T12:01:00Z',
+        reveal_count: revealCounts.value
+      })
+    });
+  });
+
+  await page.goto('/#/mcp');
+  await expect(page.getByRole('heading', { name: 'MCP & API-Schlüssel' })).toBeVisible();
+  await expect(page.getByText('Für diesen Zugang wurde kein wiederherstellbares Secret gespeichert; bitte neu anlegen.')).toBeVisible();
+
+  await page.getByRole('button', { name: 'URL anzeigen' }).click();
+  const dialog = page.getByRole('dialog', { name: 'URL für ChatGPT anzeigen' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('textbox')).toHaveValue(url);
+  await expect(dialog.getByText('1 Abrufe in den letzten 90 Tagen')).toBeVisible();
+
+  // Copy twice without asking the server again; the clipboard keeps the same URL.
+  const copyButton = dialog.getByRole('button', { name: /URL kop/ });
+  await copyButton.click();
+  await expect(dialog.getByRole('button', { name: 'URL kopiert' })).toBeVisible();
+  await copyButton.click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+  expect(revealCounts.value).toBe(1);
+  await dialog.getByRole('button', { name: 'Fertig' }).click();
+
+  // Re-revealing is allowed, audited and shows the incremented count.
+  await page.getByRole('button', { name: 'URL anzeigen' }).click();
+  await expect(dialog.getByText('2 Abrufe in den letzten 90 Tagen')).toBeVisible();
+  expect(revealCounts.value).toBe(2);
+  await dialog.getByRole('button', { name: 'Fertig' }).click();
+
+  // Creation exposes grouped read/write/admin permissions and the copyable URL.
+  await page.getByRole('button', { name: '+ Neuer Schlüssel' }).click();
+  const createDialog = page.getByRole('dialog', { name: 'Neuer MCP-Schlüssel' });
+  await createDialog.getByLabel('Name').fill('ChatGPT');
+  await expect(createDialog.getByText('2 von 11 Berechtigungen ausgewählt')).toBeVisible();
+  await createDialog.getByLabel('Alle in Schreiben').click();
+  await expect(createDialog.getByText('8 von 11 Berechtigungen ausgewählt')).toBeVisible();
+  await createDialog.getByRole('checkbox', { name: /Dateien schreiben/ }).uncheck();
+  await expect(createDialog.getByText('7 von 11 Berechtigungen ausgewählt')).toBeVisible();
+  await createDialog.getByRole('button', { name: 'Anlegen' }).click();
+
+  const result = page.getByTestId('mcp-create-result');
+  await expect(result).toBeVisible();
+  await expect(result.getByRole('textbox', { name: 'URL für den MCP-Client:' })).toHaveValue(createdUrl);
+  await result.getByRole('button', { name: 'URL kopieren' }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(createdUrl);
+  expect(createBodies).toHaveLength(1);
+  expect(createBodies[0]).toMatchObject({
+    name: 'ChatGPT',
+    scopes: expect.arrayContaining([
+      'projects:read',
+      'files:read',
+      'projects:write',
+      'assets:write',
+      'snapshots:write',
+      'deployments:write',
+      'shares:write'
+    ])
+  });
+  expect((createBodies[0] as { scopes: string[] }).scopes).not.toContain('files:write');
+
+  // Regression: dismissing the create result returns focus to the
+  // "+ Neuer Schlüssel" button instead of dropping it on <body>.
+  await result.getByRole('button', { name: 'Fertig' }).click();
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('keys-new');
+
+  // Regression: a failed reveal (429) must return focus to the reveal
+  // button, which the busy state temporarily disables (blurring it).
+  await page.route('**/api/v1/keys/key_1/secret', async (route) => {
+    await route.fulfill({
+      status: 429,
+      contentType: 'application/json',
+      headers: { 'Retry-After': '60' },
+      body: JSON.stringify({ error: { code: 'rate_limited', message: 'too many requests' } })
+    });
+  });
+  const revealBtn = page.getByRole('button', { name: 'URL anzeigen' });
+  await revealBtn.focus();
+  await revealBtn.click();
+  await expect(revealBtn).toBeEnabled();
+  expect(await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toContain(
+    'URL anzeigen'
+  );
+});

@@ -264,3 +264,99 @@ func containsStr(s, sub string) bool {
 	}
 	return false
 }
+
+type hostHeaderTransport struct {
+	host  string
+	token string
+}
+
+func (h hostHeaderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r.Host = h.host
+	if h.token != "" {
+		r.Header.Set("Authorization", "Bearer "+h.token)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestMCPRandomURLSecretAuthAndNoFallback(t *testing.T) {
+	cfg, _ := config.Load()
+	cfg.DataDir = t.TempDir()
+	cfg.Dev = true
+	cfg.InactivityInterval = time.Minute
+	app, err := core.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if _, err := app.DB.Exec(`INSERT INTO users(id,subject,email,display_name,is_admin,created_at) VALUES('usr_admin','test:admin','admin@example.test','Admin',1,'2026-01-01T00:00:00.000000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	admin := core.Principal{UserID: "usr_admin", IsAdmin: true, Scopes: map[string]bool{"admin": true}}
+	for _, s := range core.AllScopes() {
+		admin.Scopes[s] = true
+	}
+	key, err := app.CreateAPIKey(admin, "", "url-client", []string{"projects:read"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &httpapi.Server{App: app}
+	srv.MCP = mcp.Handler(app, srv.AuthenticateMCP)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	connect := func(endpoint, token string) (*mcpsdk.ClientSession, error) {
+		client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "spaces-test", Version: "0.1"}, nil)
+		return client.Connect(ctx, &mcpsdk.StreamableClientTransport{
+			Endpoint: endpoint, DisableStandaloneSSE: true,
+			HTTPClient: &http.Client{Transport: hostHeaderTransport{host: "spaces.all-the.rest", token: token}},
+		}, nil)
+	}
+
+	// Random URL authenticates without any Authorization header.
+	cs, err := connect(ts.URL+"/mcp/"+key.Key, "")
+	if err != nil {
+		t.Fatalf("connect via secret URL: %v", err)
+	}
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) == 0 {
+		t.Fatalf("secret URL tools: %d %v", len(tools.Tools), err)
+	}
+	ws, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: "list_workspaces", Arguments: map[string]any{}})
+	if err != nil || ws.IsError {
+		t.Fatalf("secret URL tool call: %v %v", ws, err)
+	}
+	cs.Close()
+
+	// A wrong URL secret must not fall back to a valid Bearer header.
+	wrong, err := connect(ts.URL+"/mcp/"+strings.Repeat("f", 64), key.Key)
+	if err != nil {
+		t.Fatalf("connect wrong URL: %v", err)
+	}
+	wt, err := wrong.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("list wrong URL: %v", err)
+	}
+	if len(wt.Tools) != 0 {
+		t.Fatalf("wrong URL fell back to Bearer auth: %d tools", len(wt.Tools))
+	}
+	wrong.Close()
+
+	// Revocation immediately disables the random URL.
+	if err := app.RevokeAPIKey(admin, key.ID); err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := connect(ts.URL+"/mcp/"+key.Key, "")
+	if err != nil {
+		t.Fatalf("connect revoked URL: %v", err)
+	}
+	rt, err := revoked.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("list revoked URL: %v", err)
+	}
+	if len(rt.Tools) != 0 {
+		t.Fatalf("revoked secret URL still authorized: %d tools", len(rt.Tools))
+	}
+	revoked.Close()
+}

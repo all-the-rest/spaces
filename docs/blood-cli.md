@@ -13,7 +13,7 @@ publish) shared with the Go server.
 
 | Command / capability | Status | Notes |
 |---|---|---|
-| `login [--server URL] [--key KEY \| --key-stdin]` | yes | `SPACES_SERVER` / `SPACES_API_KEY` env; interactive prompt reads stdin without echo suppression; `~/.config/spaces/config.json` (or `SPACES_CONFIG`) written atomically with mode `0600` |
+| `login [--server URL] [--url MCP_URL] [--key KEY \| --key-stdin]` | yes | accepts the random MCP URL (`https://host/mcp/<secret>`) via `--url`, `SPACES_MCP_URL` or `SPACES_API_KEY`, parsing server + secret and using the secret as Bearer against `/api/v1`; legacy opaque `--key` / `SPACES_API_KEY` remains supported; interactive prompt reads stdin without echo suppression; `~/.config/spaces/config.json` (or `SPACES_CONFIG`) written atomically with mode `0600` |
 | `workspaces list [--json]` | yes | tabular or JSON output |
 | `projects list [--workspace ID] [--q QUERY] [--json]` | yes | tabular or JSON output |
 | `init --project SLUG [--dir DIR] [--workspace ID] [--create] [--force]` | yes | writes `.spaces.json`; `--create` calls `POST /api/v1/projects` |
@@ -65,10 +65,12 @@ Package-local helpers are `priv`.
   errors are not retried. Opaque URL query strings (including `?token=`) and Bearer
   values are redacted from API/transport error messages and the final stderr boundary so
   single-use upload tokens never reach stderr or logs.
-- **Secrets:** API keys are only sent as `Authorization: Bearer` headers; never printed or
-  logged. `--key` prints a warning about argv exposure and `--key-stdin` / `SPACES_API_KEY`
-  are preferred; `login` reads at most 8192 bytes from stdin.
-  Capability/share/preview tokens are printed once on creation.
+- **Secrets:** the path secret from a random MCP URL (or a legacy API key) is only sent as
+  `Authorization: Bearer` headers; never printed or logged. `--url` and `--key` print a
+  warning about argv exposure, and `SPACES_MCP_URL`, `--key-stdin` / `SPACES_API_KEY` are
+  preferred; `login` reads at most 8192 bytes from stdin. `redact_secrets` removes Bearer
+  values, URL query strings and `/mcp/<secret>` path segments from errors. Capability,
+  share and preview tokens are printed once on creation.
 - **Limits:** `MAX_UPLOAD_BYTES` is 64 MiB per file because `http.ClientRequest.with_bytes_body`
   buffers the entire PUT body. Interactive `login` reads stdin with echo on
   (no `stty`/termios FFI). Tabular formatting is simplified.
@@ -97,7 +99,7 @@ store and the default `/spaces-blood-cli` binary are gitignored.
 
 ## Validation and security status
 
-Focused local validation is limited to `blood lint`, `blood check`, `blood test` (30 unit
+Focused local validation is limited to `blood lint`, `blood check`, `blood test` (33 unit
 tests including globs2 MIME/hash parity, upload retry counts, UTF-8-safe redaction and
 stubbed HTTP client tests), `blood build`, and `--version` / `--help` smoke checks.
 The Go, frontend and Playwright E2E suites run in CI; there is no Blood compiler job

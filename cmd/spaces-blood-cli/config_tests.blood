@@ -51,3 +51,76 @@ test "require_auth rejects missing credentials" {
         .None => false
     }
 }
+
+test "parse_mcp_access extracts server and secret from random MCP URL" {
+    let parsed = parse_mcp_access("  https://spaces.all-the.rest/mcp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ")
+    assert match parsed {
+        .Some((server, secret)) => server == "https://spaces.all-the.rest" && secret == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        .None => false
+    }
+    let http = parse_mcp_access("http://127.0.0.1:8080/mcp/feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface")
+    assert match http {
+        .Some((server, secret)) => server == "http://127.0.0.1:8080" && secret == "feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface"
+        .None => false
+    }
+    assert match parse_mcp_access("legacy-api-key") {
+        .Some(_) => false
+        .None => true
+    }
+    assert match parse_mcp_access("https://spaces.all-the.rest/mcp/") {
+        .Some(_) => false
+        .None => true
+    }
+    assert match parse_mcp_access("https://spaces.all-the.rest/mcp/abc/def") {
+        .Some(_) => false
+        .None => true
+    }
+    assert match parse_mcp_access("ftp://spaces.all-the.rest/mcp/abc") {
+        .Some(_) => false
+        .None => true
+    }
+    assert match parse_mcp_access("https://spaces.all-the.rest/prefix/mcp/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") {
+        .Some(_) => false
+        .None => true
+    }
+    assert match parse_mcp_access("https://spaces.all-the.rest/mcp/abc123") {
+        .Some(_) => false
+        .None => true
+    }
+}
+
+test "config accepts random MCP URL from SPACES_MCP_URL and SPACES_API_KEY" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("spaces-blood-cfg-url-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cfg_path = path_join(std.r#test.TempDir.path(td), "config.json")
+        let env_url = std.sys.EnvMap.from([
+            ("SPACES_CONFIG", cfg_path.clone()),
+            ("SPACES_MCP_URL", "https://spaces.all-the.rest/mcp/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        ])?
+        provide { std.sys.Env.Fixed(move env_url) } {
+            let loaded = load_config()?
+            assert loaded.server == "https://spaces.all-the.rest"
+            assert loaded.api_key == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+        let env_key = std.sys.EnvMap.from([
+            ("SPACES_CONFIG", cfg_path.clone()),
+            ("SPACES_API_KEY", "https://spaces.all-the.rest/mcp/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+        ])?
+        provide { std.sys.Env.Fixed(move env_key) } {
+            let loaded = load_config()?
+            assert loaded.server == "https://spaces.all-the.rest"
+            assert loaded.api_key == "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+        let env_bad_url = std.sys.EnvMap.from([
+            ("SPACES_CONFIG", cfg_path.clone()),
+            ("SPACES_MCP_URL", "not-a-valid-url"),
+            ("SPACES_API_KEY", "https://spaces.all-the.rest/mcp/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+        ])?
+        provide { std.sys.Env.Fixed(move env_bad_url) } {
+            let loaded = load_config()?
+            assert loaded.server == "https://spaces.all-the.rest"
+            assert loaded.api_key == "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+    }
+}

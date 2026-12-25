@@ -242,11 +242,21 @@ export interface APIKey {
   user_id: string;
   name: string;
   key?: string;
+  url?: string;
   scopes: string[];
   expires_at: string;
   revoked_at: string;
   last_used_at: string;
   created_at: string;
+  secret_available: boolean;
+}
+
+export interface APIKeyReveal {
+  key_id: string;
+  secret: string;
+  url: string;
+  revealed_at: string;
+  reveal_count: number;
 }
 
 export interface UploadSession {

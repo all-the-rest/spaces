@@ -42,8 +42,9 @@ file on each deploy.
 
 ## 3. Data rollback (last resort)
 
-Only if a bad update or operator action corrupted data. Database and blobs must
-always be restored together from the same backup directory.
+Only if a bad update or operator action corrupted data. Database, blobs and
+`mcp-secrets.key` must always be restored together from the same backup
+directory; without the key file, stored MCP URL secrets cannot be revealed.
 
 ```sh
 sudo /projects/spaces/scripts/backup.sh   # safety backup of current state

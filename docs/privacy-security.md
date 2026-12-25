@@ -17,14 +17,25 @@ retention decisions, processor agreements and risk assessment.
   reverse proxy; those transfers are outside Spaces' control and must be assessed by the
   operator.
 - Data-minimized logging: request method/path/status and generic error codes only. Never
-  log credentials, Bearer keys, share tokens, signed URL parameters, passwords or file
-  contents.
+  log credentials, Bearer keys, random `/mcp/<secret>` path credentials, share tokens,
+  signed URL parameters, passwords or file contents. The CLI redacts both Bearer values
+  and `/mcp/<secret>` URL segments from error output.
+- Recoverable MCP access URLs are opt-in random path secrets (`/mcp/<secret>`): each key's
+  64-hex-char secret is stored as a SHA-256 hash for authentication plus an AES-256-GCM
+  ciphertext encrypted with `mcp-secrets.key` (0600, outside SQLite) so admins can
+  re-copy the URL through an audited, rate-limited (10/min) reveal endpoint (browser
+  sessions only; delegated MCP/OAuth credentials are refused). List responses
+  expose only `secret_available`; expired, revoked, legacy, corrupt or hash-mismatched
+  rows fail closed and are never revealable. Reveal audit rows record key, user, TCP
+  peer address and time (forwarded headers are not trusted), never the secret; they are
+  pruned after 90 days by the central cleanup. Responses are `no-store`.
 - Protected content is served with `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`,
   and restrictive CSP. No public caching of protected resources.
 - Session cookies: HttpOnly, SameSite=Lax, Secure in production, host-only; session values
   stored as SHA-256 hashes.
-- Temporary upload files and abandoned upload sessions expire and are purged; no permanent
-  keys in URLs.
+- Temporary upload files, abandoned upload sessions and upload/download URLs expire and
+  are purged; temporary URLs carry no permanent credentials (MCP random URLs are the
+  explicit opt-in exception above).
 - Live-preview tokens are 256-bit random values stored only as SHA-256 hashes, expire after
   `SPACES_TEMP_URL_TTL`, can be revoked immediately and are served with
   `Cache-Control: private, no-store` and `X-Robots-Tag: noindex, nofollow, noarchive`.

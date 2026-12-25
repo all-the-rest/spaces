@@ -12,15 +12,18 @@
 
 ```
                  +---------------------------+
-   AI Agents --->| /mcp  (Go MCP SDK,        |
-                 |        Streamable HTTP)   |
+   AI Agents --->| /mcp, /mcp/<secret>       |
+                 | (Go MCP SDK, HTTPS)       |
    Admin UI  --->| /     (embedded Svelte 5) |---> core service layer
    REST      --->| /api/v1 (OpenAPI 3.1)     |     (permissions + domain logic)
                  +---------------------------+              |
                                                             v
         +------------------------+            +-----------------------------+
-        | SQLite (WAL, migrations)|<---------->| SQLite store (metadata,     |
-        | data/spaces.db         |            | manifests, snapshots, auth) |
+        | data/spaces.db         |<---------->| SQLite store (metadata,     |
+        | (SQLite WAL, migrations)|            | manifests, snapshots, auth) |
+        +------------------------+            +-----------------------------+
+        | data/mcp-secrets.key   |            | AES-GCM key for revealable   |
+        | (outside SQLite)       |            | MCP URL secrets              |
         +------------------------+            +-----------------------------+
                                                             |
                                                             v
@@ -34,7 +37,7 @@ Host routing (single binary inspects `Host` header; all hostnames configurable):
 
 | Host | Role |
 |---|---|
-| `spaces.all-the.rest` | Admin UI, `/api/v1`, `/mcp`, private preview |
+| `spaces.all-the.rest` | Admin UI, `/api/v1`, `/mcp`, `/mcp/<secret>`, private preview |
 | `publish.reisinger.pictures`, `publish.all-the.rest` | Public releases |
 | `share.reisinger.pictures`, `share.all-the.rest` | Protected shares |
 | `reisinger.pictures`, `all-the.rest` | Workspace base domains (redirect / metadata) |
@@ -121,8 +124,7 @@ workspace prefix. Projects can be moved or copied between workspaces; copies reu
 
 - Admin: Authentik OIDC Authorization Code + PKCE, local sessions (SHA-256 token hash in DB),
   origin/CSRF checks, common user pool, per-workspace memberships and granular scopes.
-- MCP: opaque 256-bit random keys (SHA-256 stored), optional expiry, scope intersection
-  with user roles on every call, optional OAuth 2.1 for remote clients, one-time setup link.
+- MCP: opaque 256-bit random keys accepted as a random `https://spaces.all-the.rest/mcp/<secret>` URL (SHA-256 hash stored; recoverable AES-GCM ciphertext for audited reveal, optional expiry, scope intersection with user roles on every call, immediate revocation). Bearer `/mcp` auth remains supported for standard clients; the OAuth consent POST (only) accepts `Origin: null` with a valid CSRF token; optional OAuth 2.1 for remote clients, one-time setup link.
 - Temporary upload/download URLs: short-lived, random, single-operation, single-use,
   revocable; no credentials in URLs or logs.
 

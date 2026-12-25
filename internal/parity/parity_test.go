@@ -91,6 +91,7 @@ var routeExemptions = map[string]string{
 	"GET /keys":                       "browser-auth API key management (MCP credential bootstrap, not an MCP capability)",
 	"POST /keys":                      "browser-auth API key management (MCP credential bootstrap, not an MCP capability)",
 	"DELETE /keys/{id}":               "browser-auth API key revocation (MCP credential bootstrap, not an MCP capability)",
+	"POST /keys/{id}/secret":          "browser-auth audited reveal of the MCP credential URL (not an MCP capability)",
 	"POST /setup-link":                "browser-auth setup bootstrap (single-use setup capability URL)",
 	"GET /openapi.yaml":               "static OpenAPI document for browser/tooling discovery, no state change",
 	"PUT /transfers/upload/{token}":   "single-use capability PUT URL issued by create_upload_session (binary outside MCP context)",

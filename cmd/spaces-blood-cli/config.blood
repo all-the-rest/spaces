@@ -8,8 +8,57 @@ pub struct Credentials {
     pub key: str
 }
 
+/// Parses a random MCP access URL (`https://host/mcp/<secret>`) into its server
+/// origin and path secret. Opaque legacy API keys return None so existing
+/// `--key` / `SPACES_API_KEY` credentials keep working.
+pub fn parse_mcp_access(value: str) -> Option<(str, str)> {
+    let trimmed = std.text.trim(value)
+    let scheme_len = if trimmed.starts_with("https://") {
+        8u64
+    } else if trimmed.starts_with("http://") {
+        7u64
+    } else {
+        return Option.None
+    }
+    // The path must follow the host immediately: scheme://host/mcp/<secret>.
+    let idx: u64 = scheme_len
+    let found = false
+    while idx < trimmed.len() {
+        if trimmed.byte(idx) == 47u8 { found = true; break }
+        idx += 1u64
+    }
+    if !found || idx <= scheme_len {
+        return Option.None
+    }
+    let server = trimmed[0..idx].clone()
+    let rest = trimmed[idx..trimmed.len()].clone()
+    if !rest.starts_with("/mcp/") {
+        return Option.None
+    }
+    let secret = rest[5u64..rest.len()].clone()
+    if !is_hex_secret(secret) {
+        return Option.None
+    }
+    Option.Some((server, secret))
+}
+
+/// Spaces mints 256-bit secrets as 64 hex chars; anything else is not a
+/// random MCP URL secret (legacy opaque keys stay supported via None).
+priv fn is_hex_secret(secret: str) -> bool {
+    if secret.len() != 64u64 { return false }
+    let i: u64 = 0u64
+    while i < secret.len() {
+        let b = secret.byte(i)
+        let hex = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+        if !hex { return false }
+        i += 1u64
+    }
+    true
+}
+
+
 /// Strip trailing slashes from a server origin.
-priv fn trim_server(s: str) -> str {
+pub fn trim_server(s: str) -> str {
     let out = s.clone()
     while out.ends_with("/") && out.len() > 1u64 {
         out = out[0..out.len() - 1u64].clone()
@@ -53,8 +102,32 @@ pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { CliErro
     }
     let env_server = std.sys.Env.var("SPACES_SERVER")
     if env_server is .Some(v) { cfg.server = v }
-    let env_key = std.sys.Env.var("SPACES_API_KEY")
-    if env_key is .Some(v) { cfg.api_key = v }
+    let env_url = std.sys.Env.var("SPACES_MCP_URL")
+    let mcp_url_applied = false
+    if env_url is .Some(v) {
+        match parse_mcp_access(v) {
+            .Some((url_server, secret)) => {
+                cfg.server = url_server
+                cfg.api_key = secret
+                mcp_url_applied = true
+            }
+            // Malformed SPACES_MCP_URL: ignore it and fall back to
+            // SPACES_API_KEY / saved credentials below instead of blanking them.
+            .None => mcp_url_applied = false
+        }
+    }
+    if !mcp_url_applied {
+        let env_key = std.sys.Env.var("SPACES_API_KEY")
+        if env_key is .Some(v) {
+            match parse_mcp_access(v) {
+                .Some((url_server, secret)) => {
+                    cfg.server = url_server
+                    cfg.api_key = secret
+                }
+                .None => cfg.api_key = v
+            }
+        }
+    }
     cfg.server = trim_server(cfg.server)
     cfg
 }
@@ -127,14 +200,14 @@ pub fn require_auth(cfg: Config) -> Credentials fails { CliError } {
         fail CliError {
             status: 0u16
             code: "NoServer"
-            message: "no server configured: run `spaces login --server <url> --key <api-key>`"
+            message: "no server configured: run `spaces-blood-cli login --url <mcp-url>`"
         }
     }
     if cfg.api_key.is_empty() {
         fail CliError {
             status: 0u16
             code: "NoKey"
-            message: "no API key configured: run `spaces login` or set SPACES_API_KEY"
+            message: "no credential configured: run `spaces-blood-cli login --url <mcp-url>` or set SPACES_MCP_URL"
         }
     }
     Credentials { server: cfg.server.clone(), key: cfg.api_key.clone() }

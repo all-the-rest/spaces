@@ -50,6 +50,11 @@ umask 077
 for f in spaces.db blobs.tar.gz manifest.sha256 meta.txt; do
   [ -s "$BACKUP/$f" ] || die "backup incomplete, missing: $BACKUP/$f"
 done
+has_secret_key=false
+if grep -q ' mcp-secrets\.key$' "$BACKUP/manifest.sha256"; then
+  has_secret_key=true
+  [ -s "$BACKUP/mcp-secrets.key" ] || die "backup incomplete, missing: $BACKUP/mcp-secrets.key"
+fi
 (cd "$BACKUP" && sha256sum -c --status manifest.sha256) || die "backup checksum mismatch"
 tar -tzf "$BACKUP/blobs.tar.gz" >/dev/null || die "blobs archive is corrupt"
 integrity="$(sqlite3 "$BACKUP/spaces.db" 'PRAGMA integrity_check;' || true)"
@@ -79,6 +84,10 @@ tar -xzf "$BACKUP/blobs.tar.gz" -C "$STAGE" || die "extraction failed"
 [ -d "$STAGE/blobs" ] || die "archive does not contain blobs/"
 cp -- "$BACKUP/spaces.db" "$STAGE/spaces.db"
 chmod 0600 "$STAGE/spaces.db"
+if [ "$has_secret_key" = "true" ]; then
+  cp -- "$BACKUP/mcp-secrets.key" "$STAGE/mcp-secrets.key"
+  chmod 0600 "$STAGE/mcp-secrets.key"
+fi
 
 # Verify staged files before promoting them.
 grep ' spaces\.db$' "$BACKUP/manifest.sha256" | (cd "$STAGE" && sha256sum -c --status) \

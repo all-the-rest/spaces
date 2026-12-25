@@ -380,6 +380,7 @@ func (a *App) cleanupExpired() {
 	_, _ = a.DB.Exec(`DELETE FROM oidc_flows WHERE expires_at < ?`, now)
 	_, _ = a.DB.Exec(`DELETE FROM oauth_codes WHERE expires_at < ?`, now)
 	_, _ = a.DB.Exec(`DELETE FROM live_previews WHERE expires_at != '' AND expires_at <= ?`, now)
+	_, _ = a.DB.Exec(`DELETE FROM mcp_key_reveals WHERE created_at < ?`, FormatTime(timeNow().Add(-90*24*time.Hour)))
 	_, _ = a.Blob.CleanTemps(2 * a.Cfg.TempURLTTL)
 	if a.Cfg.SnapshotRetention > 0 {
 		_, _ = a.PruneSnapshots(a.Cfg.SnapshotRetention)

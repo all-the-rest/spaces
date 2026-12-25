@@ -48,6 +48,22 @@ export const SCOPES = [
   'admin'
 ] as const;
 
+// Groups are derived from SCOPES so a newly added scope can never be missed
+// by the grouped permission picker (parity pinned by scopes.test.ts).
+export const SCOPE_GROUPS: ReadonlyArray<{ id: string; labelKey: string; scopes: readonly string[] }> = [
+  {
+    id: 'read',
+    labelKey: 'keys.scopeGroupRead',
+    scopes: SCOPES.filter((s) => s.endsWith(':read'))
+  },
+  {
+    id: 'write',
+    labelKey: 'keys.scopeGroupWrite',
+    scopes: SCOPES.filter((s) => s.endsWith(':write'))
+  },
+  { id: 'admin', labelKey: 'keys.scopeGroupAdmin', scopes: SCOPES.filter((s) => s === 'admin') }
+];
+
 export function classificationLabel(value: string): string {
   const map: Record<string, string> = {
     UNCLASSIFIED: i18n.t('classification.unclassified'),

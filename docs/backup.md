@@ -6,6 +6,10 @@ production, bind-mounted from `/opt/stacks/all-the-rest_spaces/data`):
 - `spaces.db` (+ `-wal`, `-shm`): SQLite metadata, manifests, snapshots, shares,
   sessions, API keys, audit/provenance records. WAL mode is enabled by
   `internal/db.Open`.
+- `mcp-secrets.key`: 0600 AES-256-GCM key that encrypts the recoverable MCP
+  secret URLs stored in `mcp_keys.secret_ciphertext`. Back it up with the database:
+  without it, existing keys keep authenticating via hashes but cannot be revealed
+  and must be recreated (`scripts/backup.sh` includes it when present).
 - `blobs/<2-hex>/<sha256>`: immutable, content-addressed file content.
 - `tmp/`: transient upload staging (excluded from backups).
 - `exports/`: generated exports (included in the archive when present).
@@ -35,10 +39,10 @@ Requires `sqlite3`, `tar`, `sha256sum`, `flock`, `du`, `df`, `awk`. The script:
 3. Runs `PRAGMA busy_timeout=5000` + `.backup` into a staging directory.
 4. Verifies `PRAGMA integrity_check` = `ok` and `schema_migrations` presence.
 5. Archives `blobs/` (and `exports/` if present) as `blobs.tar.gz`, verifies the
-   tar listing.
+   tar listing, and copies `mcp-secrets.key` (0600) when present.
 6. Writes `manifest.sha256` and `meta.txt` (timestamp, migration count, blob
-   count, sizes, integrity result, git sha), verifies checksums, and moves the
-   staging directory atomically to `/var/backups/spaces/spaces-<UTC-timestamp>`.
+   count, sizes, integrity result, git sha, key presence), verifies checksums,
+   and moves the staging directory atomically to `/var/backups/spaces/spaces-<UTC-timestamp>`.
 7. Prunes oldest backup directories beyond `--keep`.
 
 Each backup directory is `0700` with `0600` files. Off-site copy example:
@@ -86,8 +90,10 @@ database's SHA-256 again before promoting them. When run as root it sets
 
 ## Consistency and recovery notes
 
-- Never restore only `spaces.db` or only `blobs/`: dangling blob references or
-  orphaned blobs result. Always restore a full backup directory.
+- Never restore only `spaces.db`, `mcp-secrets.key` or only `blobs/`: dangling
+  blob references, orphaned blobs or unrecoverable MCP URL secrets result.
+  Always restore a full backup directory; treat backup archives as credential
+  material because they contain the encryption key alongside the ciphertext.
 - The `.pre-restore.<timestamp>` directory is kept for manual inspection; remove
   it only after verifying the restored service and taking a fresh backup.
 - A SQLite WAL left over from a crashed container is handled automatically by

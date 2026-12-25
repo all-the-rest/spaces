@@ -20,7 +20,8 @@ Spaces stellt die Infrastruktur bereit.
 - Mehrmandantenfähigkeit über Workspaces und konfigurierbare Hostnamen:
   `publish.<domain>/<slug>/`, `share.<domain>/<token>/`, `spaces.all-the.rest`
 - Getrennte Origin-/Sicherheitsprofile für Management, API, MCP und ausgelieferte Inhalte
-- OIDC (Authentik), widerrufbare MCP-Zugangsschlüssel, OAuth 2.1, granulare Scopes
+- OIDC (Authentik), widerrufbare MCP-Zugangsschlüssel (Bearer oder zufällige
+  `/mcp/<secret>`-URL), OAuth 2.1, granulare Scopes
 
 Details: [`docs/architecture.md`](docs/architecture.md), [`docs/adr/`](docs/adr/),
 [`docs/privacy-security.md`](docs/privacy-security.md),

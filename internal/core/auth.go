@@ -20,17 +20,29 @@ import (
 	"github.com/all-the-rest/spaces/internal/db"
 )
 
-// APIKey is a revocable remote-MCP credential; the raw secret is shown once.
+// APIKey is a revocable remote-MCP credential. The raw secret is returned on
+// creation and via the audited reveal endpoint; list responses only expose
+// secret_available.
 type APIKey struct {
-	ID         string   `json:"id"`
-	UserID     string   `json:"user_id"`
-	Name       string   `json:"name"`
-	Key        string   `json:"key,omitempty"`
-	Scopes     []string `json:"scopes"`
-	ExpiresAt  string   `json:"expires_at"`
-	RevokedAt  string   `json:"revoked_at"`
-	LastUsedAt string   `json:"last_used_at"`
-	CreatedAt  string   `json:"created_at"`
+	ID              string   `json:"id"`
+	UserID          string   `json:"user_id"`
+	Name            string   `json:"name"`
+	Key             string   `json:"key,omitempty"`
+	URL             string   `json:"url,omitempty"`
+	Scopes          []string `json:"scopes"`
+	ExpiresAt       string   `json:"expires_at"`
+	RevokedAt       string   `json:"revoked_at"`
+	LastUsedAt      string   `json:"last_used_at"`
+	CreatedAt       string   `json:"created_at"`
+	SecretAvailable bool     `json:"secret_available"`
+}
+
+// APIKeyReveal is the audited result of revealing a stored MCP URL secret.
+type APIKeyReveal struct {
+	KeyID       string `json:"key_id"`
+	Secret      string `json:"secret"`
+	RevealedAt  string `json:"revealed_at"`
+	RevealCount int    `json:"reveal_count"`
 }
 
 func (a *App) userScopes(userID string) (map[string]bool, bool, string, string, error) {
@@ -72,12 +84,16 @@ func (a *App) CreateAPIKey(p Principal, userID, name string, scopes []string, ex
 		}
 	}
 	raw := NewToken()
+	ciphertext, err := a.encryptSecret(raw)
+	if err != nil {
+		return APIKey{}, err
+	}
 	k := APIKey{
 		ID: NewID("key_"), UserID: userID, Name: name, Key: raw,
-		Scopes: scopes, ExpiresAt: expiresAt, CreatedAt: db.Now(),
+		Scopes: scopes, ExpiresAt: expiresAt, CreatedAt: db.Now(), SecretAvailable: true,
 	}
-	_, err := a.DB.Exec(`INSERT INTO mcp_keys(id,user_id,name,key_hash,scopes_json,expires_at,created_at) VALUES(?,?,?,?,?,?,?)`,
-		k.ID, k.UserID, k.Name, HashToken(raw), MarshalJSON(scopes), expiresAt, k.CreatedAt)
+	_, err = a.DB.Exec(`INSERT INTO mcp_keys(id,user_id,name,key_hash,secret_ciphertext,scopes_json,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)`,
+		k.ID, k.UserID, k.Name, HashToken(raw), ciphertext, MarshalJSON(scopes), expiresAt, k.CreatedAt)
 	return k, err
 }
 
@@ -85,7 +101,7 @@ func (a *App) ListAPIKeys(p Principal) ([]APIKey, error) {
 	if !p.IsAdmin || !p.Has("admin") {
 		return nil, ErrForbidden
 	}
-	rows, err := a.DB.Query(`SELECT id,user_id,name,scopes_json,expires_at,revoked_at,last_used_at,created_at FROM mcp_keys ORDER BY created_at DESC`)
+	rows, err := a.DB.Query(`SELECT id,user_id,name,scopes_json,expires_at,revoked_at,last_used_at,created_at,secret_ciphertext,key_hash FROM mcp_keys ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -93,11 +109,12 @@ func (a *App) ListAPIKeys(p Principal) ([]APIKey, error) {
 	out := []APIKey{}
 	for rows.Next() {
 		var k APIKey
-		var scopes string
-		if err := rows.Scan(&k.ID, &k.UserID, &k.Name, &scopes, &k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt, &k.CreatedAt); err != nil {
+		var scopes, ciphertext, keyHash string
+		if err := rows.Scan(&k.ID, &k.UserID, &k.Name, &scopes, &k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt, &k.CreatedAt, &ciphertext, &keyHash); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(scopes), &k.Scopes)
+		_, k.SecretAvailable = a.revealableSecret(ciphertext, keyHash)
 		out = append(out, k)
 	}
 	return out, rows.Err()
@@ -109,6 +126,89 @@ func (a *App) RevokeAPIKey(p Principal, id string) error {
 	}
 	_, err := a.DB.Exec(`UPDATE mcp_keys SET revoked_at=? WHERE id=?`, db.Now(), id)
 	return err
+}
+
+const (
+	revealRateLimit  = 10
+	revealRateWindow = time.Minute
+)
+
+// RevealRetryAfterSeconds is the Retry-After value advertised with 429
+// responses from the reveal endpoint (single source of truth for the window).
+const RevealRetryAfterSeconds = int(revealRateWindow / time.Second)
+
+// RevealAPIKey decrypts a stored MCP URL secret. Only browser-session
+// principals with admin management authority may reveal: delegated
+// credentials (MCP keys, OAuth tokens) are refused even for the owning user,
+// so a read-only token can never escalate to a higher-scope key's secret.
+// Every successful reveal is audited; missing/foreign/revoked/expired or
+// non-revealable keys fail closed with ErrNotFound (uniform, no oracle).
+// Reveals are rate-limited per user and key (10 per minute). RevealCount
+// counts retained audit rows (90-day pruning), not lifetime reveals.
+func (a *App) RevealAPIKey(p Principal, id, ip string) (APIKeyReveal, error) {
+	var userID, ciphertext, keyHash, expiresAt, revokedAt string
+	err := a.DB.QueryRow(`SELECT user_id,secret_ciphertext,key_hash,expires_at,revoked_at FROM mcp_keys WHERE id=?`, id).
+		Scan(&userID, &ciphertext, &keyHash, &expiresAt, &revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return APIKeyReveal{}, ErrNotFound
+	}
+	if err != nil {
+		return APIKeyReveal{}, err
+	}
+	// Allowlist: only browser-session principals ("oidc" from the HTTP layer;
+	// "" for direct core callers/tests) may reveal. Delegated credentials
+	// (MCP keys, OAuth tokens, any future source) are refused by default.
+	if p.Source != "oidc" && p.Source != "" {
+		return APIKeyReveal{}, ErrNotFound
+	}
+	if !p.IsAdmin || !p.Has("admin") {
+		return APIKeyReveal{}, ErrNotFound
+	}
+	_ = userID
+	if revokedAt != "" {
+		return APIKeyReveal{}, ErrNotFound
+	}
+	if expiresAt != "" {
+		if exp := ParseTime(expiresAt); !exp.IsZero() && timeNow().After(exp) {
+			return APIKeyReveal{}, ErrNotFound
+		}
+	}
+	secret, ok := a.revealableSecret(ciphertext, keyHash)
+	if !ok {
+		return APIKeyReveal{}, ErrNotFound
+	}
+
+	a.revealMu.Lock()
+	defer a.revealMu.Unlock()
+	now := db.Now()
+	cutoff := FormatTime(timeNow().Add(-revealRateWindow))
+	var recent int
+	if err := a.DB.QueryRow(`SELECT COUNT(*) FROM mcp_key_reveals WHERE key_id=? AND user_id=? AND created_at>=?`, id, p.UserID, cutoff).Scan(&recent); err != nil {
+		return APIKeyReveal{}, err
+	}
+	if recent >= revealRateLimit {
+		return APIKeyReveal{}, ErrRateLimited
+	}
+	if len(ip) > 45 {
+		ip = ip[:45]
+	}
+	tx, err := a.DB.Begin()
+	if err != nil {
+		return APIKeyReveal{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO mcp_key_reveals(id,key_id,user_id,ip_address,created_at) VALUES(?,?,?,?,?)`,
+		NewID("mkr_"), id, p.UserID, ip, now); err != nil {
+		return APIKeyReveal{}, err
+	}
+	var total int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM mcp_key_reveals WHERE key_id=?`, id).Scan(&total); err != nil {
+		return APIKeyReveal{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return APIKeyReveal{}, err
+	}
+	return APIKeyReveal{KeyID: id, Secret: secret, RevealedAt: now, RevealCount: total}, nil
 }
 
 // AuthenticateAPIKey validates a Bearer key and intersects its scopes with live user roles.

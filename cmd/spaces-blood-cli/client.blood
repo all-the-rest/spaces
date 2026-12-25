@@ -76,12 +76,29 @@ priv fn redact_secrets(s: str) -> str {
             while j < s.len() && !redact_delim(s.byte(j)) { j += 1u64 }
             out.push_str("Bearer <redacted>")
             i = j
+        } else if is_mcp_at(s, i) {
+            let j = i + 5u64
+            while j < s.len() && !redact_delim(s.byte(j)) { j += 1u64 }
+            out.push_str("/mcp/<redacted>")
+            i = j
         } else {
             out.push_byte(s.byte(i))
             i += 1u64
         }
     }
     std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// ASCII "/mcp/" prefix check for redacting random MCP URL secrets.
+priv fn is_mcp_at(s: str, at: u64) -> bool {
+    let pat: [u8; 5] = b"/mcp/"
+    if at + pat.len() > s.len() { return false }
+    let k: u64 = 0u64
+    while k < pat.len() {
+        if s.byte(at + k) != pat[k] { return false }
+        k += 1u64
+    }
+    true
 }
 
 /// Allocation-free, UTF-8-safe ASCII case-insensitive "Bearer " prefix check.

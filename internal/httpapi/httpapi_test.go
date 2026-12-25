@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -41,10 +42,8 @@ func setupTestServerWithConfig(t *testing.T, configure func(*config.Config)) (*h
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth := func(r *http.Request) (core.Principal, error) {
-		return app.AuthenticateAPIKey(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	}
-	srv := &Server{App: app, MCP: mcp.Handler(app, auth)}
+	srv := &Server{App: app}
+	srv.MCP = mcp.Handler(app, srv.AuthenticateMCP)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, app, key.Key
@@ -414,6 +413,246 @@ func TestPublishFrameAncestorsAllowlist(t *testing.T) {
 	adminResp, _ := doReq(t, "GET", ts.URL+"/readyz", adminHost, "", nil)
 	if adminResp.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(adminResp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("admin framing must be denied: %v", adminResp.Header)
+	}
+}
+
+// doSessionReq issues a browser-session request (cookie + CSRF), the only
+// credential class allowed to reveal MCP URL secrets.
+func doSessionReq(t *testing.T, method, url, host string, sess core.Session, body any) (*http.Response, []byte) {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, url, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = host
+	req.AddCookie(&http.Cookie{Name: "spaces_session", Value: sess.Token})
+	req.Header.Set("X-CSRF-Token", sess.CSRF)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp, b
+}
+
+func TestMCPKeyURLRevealAuditAndRateLimit(t *testing.T) {
+	ts, app, initialToken := setupTestServer(t)
+	adminHost := "spaces.all-the.rest"
+
+	// Create returns both raw key and full random MCP URL.
+	resp, b := doReq(t, "POST", ts.URL+"/api/v1/keys", adminHost, initialToken, map[string]any{
+		"name": "chatgpt", "scopes": []string{"projects:read", "files:read"},
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create key: %d %s", resp.StatusCode, b)
+	}
+	var created core.APIKey
+	if err := json.Unmarshal(b, &created); err != nil {
+		t.Fatal(err)
+	}
+	if len(created.Key) != 64 || !created.SecretAvailable ||
+		!strings.HasSuffix(created.URL, "/mcp/"+created.Key) {
+		t.Fatalf("create response missing secret URL: %s", b)
+	}
+	if !strings.Contains(resp.Header.Get("Cache-Control"), "no-store") {
+		t.Fatalf("create response cacheable: %v", resp.Header)
+	}
+
+	// List exposes only secret_available, never raw key/ciphertext/hash.
+	resp, b = doReq(t, "GET", ts.URL+"/api/v1/keys", adminHost, initialToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("list keys: %d %s", resp.StatusCode, b)
+	}
+	if strings.Contains(string(b), created.Key) || strings.Contains(string(b), "v1:") ||
+		strings.Contains(string(b), core.HashToken(created.Key)) {
+		t.Fatalf("list leaked secret material: %s", b)
+	}
+	var listed []core.APIKey
+	_ = json.Unmarshal(b, &listed)
+	found := false
+	for _, k := range listed {
+		if k.ID == created.ID {
+			found = true
+			if !k.SecretAvailable || k.Key != "" || k.URL != "" {
+				t.Fatalf("listed key fields: %+v", k)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("created key missing from list: %s", b)
+	}
+
+	sess, err := app.StartSession("usr_admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Delegated credentials must never reveal secrets, not even admin-scoped
+	// MCP keys or read-only keys of the same user (privilege escalation).
+	resp, b = doReq(t, "POST", ts.URL+"/api/v1/keys/"+created.ID+"/secret", adminHost, initialToken, nil)
+	if resp.StatusCode != 404 || strings.Contains(string(b), created.Key) {
+		t.Fatalf("admin MCP key reveal must be refused: %d %s", resp.StatusCode, b)
+	}
+	readonly, err := app.CreateAPIKey(core.Principal{UserID: "usr_admin", IsAdmin: true, Scopes: map[string]bool{"admin": true}}, "usr_admin", "readonly", []string{"projects:read"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, b = doReq(t, "POST", ts.URL+"/api/v1/keys/"+created.ID+"/secret", adminHost, readonly.Key, nil)
+	if resp.StatusCode != 404 || strings.Contains(string(b), created.Key) {
+		t.Fatalf("readonly MCP key reveal must be refused: %d %s", resp.StatusCode, b)
+	}
+
+	// Audited reveal returns URL/secret with no-store and increments count.
+	resp, b = doSessionReq(t, "POST", ts.URL+"/api/v1/keys/"+created.ID+"/secret", adminHost, sess, nil)
+	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Cache-Control"), "no-store") {
+		t.Fatalf("reveal: %d %v %s", resp.StatusCode, resp.Header, b)
+	}
+	var reveal struct {
+		KeyID       string `json:"key_id"`
+		Secret      string `json:"secret"`
+		URL         string `json:"url"`
+		RevealedAt  string `json:"revealed_at"`
+		RevealCount int    `json:"reveal_count"`
+	}
+	if err := json.Unmarshal(b, &reveal); err != nil {
+		t.Fatal(err)
+	}
+	if reveal.KeyID != created.ID || reveal.Secret != created.Key || reveal.URL != created.URL ||
+		reveal.RevealCount != 1 || reveal.RevealedAt == "" {
+		t.Fatalf("reveal body: %s", b)
+	}
+	var audits int
+	if err := app.DB.QueryRow(`SELECT COUNT(*) FROM mcp_key_reveals WHERE key_id=?`, created.ID).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("audit row: %d %v", audits, err)
+	}
+
+	// Legacy/non-revealable keys hide existence with 404.
+	legacy := core.NewToken()
+	if _, err := app.DB.Exec(`INSERT INTO mcp_keys(id,user_id,name,key_hash,secret_ciphertext,scopes_json,expires_at,revoked_at,last_used_at,created_at)
+		VALUES('key_legacy','usr_admin','legacy',?,'','["projects:read"]','','','','2026-01-01T00:00:00.000000000Z')`, core.HashToken(legacy)); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = doSessionReq(t, "POST", ts.URL+"/api/v1/keys/key_legacy/secret", adminHost, sess, nil)
+	if resp.StatusCode != 404 {
+		t.Fatalf("legacy reveal status: %d", resp.StatusCode)
+	}
+
+	// Reveal is rate-limited per user/key (10/min) and advertises Retry-After.
+	for i := 0; i < 9; i++ {
+		resp, b = doSessionReq(t, "POST", ts.URL+"/api/v1/keys/"+created.ID+"/secret", adminHost, sess, nil)
+		if resp.StatusCode != 200 {
+			t.Fatalf("reveal %d: %d %s", i+2, resp.StatusCode, b)
+		}
+	}
+	resp, b = doSessionReq(t, "POST", ts.URL+"/api/v1/keys/"+created.ID+"/secret", adminHost, sess, nil)
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "60" || !strings.Contains(string(b), "rate_limited") {
+		t.Fatalf("rate limit: %d %v %s", resp.StatusCode, resp.Header, b)
+	}
+
+	// Revoke makes the key unrevealable.
+	resp, b = doReq(t, "DELETE", ts.URL+"/api/v1/keys/"+created.ID, adminHost, initialToken, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("revoke: %d %s", resp.StatusCode, b)
+	}
+	resp, _ = doSessionReq(t, "POST", ts.URL+"/api/v1/keys/"+created.ID+"/secret", adminHost, sess, nil)
+	if resp.StatusCode != 404 {
+		t.Fatalf("revoked reveal status: %d", resp.StatusCode)
+	}
+}
+
+func TestOAuthAuthorizePostAcceptsNullOriginWithValidCSRF(t *testing.T) {
+	ts, app, _ := setupTestServer(t)
+	adminHost := "spaces.all-the.rest"
+	sess, err := app.StartSession("usr_admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := app.RegisterOAuthClient("ChatGPT", []string{"https://chatgpt.com/cb"}, []string{"projects:read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{
+		"client_id":      {client.ClientID},
+		"redirect_uri":   {"https://chatgpt.com/cb"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+		"scope":          {"projects:read"},
+		"state":          {"oauth-state"},
+		"csrf_token":     {sess.CSRF},
+	}
+	post := func(origin, csrf string) *http.Response {
+		body := url.Values{}
+		for k, v := range form {
+			body[k] = append([]string(nil), v...)
+		}
+		if csrf == "" {
+			body.Del("csrf_token")
+		} else {
+			body.Set("csrf_token", csrf)
+		}
+		req, err := http.NewRequest("POST", ts.URL+"/oauth/authorize", strings.NewReader(body.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = adminHost
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		req.AddCookie(&http.Cookie{Name: "spaces_session", Value: sess.Token})
+		c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	// Real cross-origin Origin and missing CSRF remain forbidden.
+	if r := post("https://evil.example", sess.CSRF); r.StatusCode != 403 {
+		t.Fatalf("cross-origin OAuth POST accepted: %d", r.StatusCode)
+	}
+	if r := post("null", ""); r.StatusCode != 403 {
+		t.Fatalf("OAuth POST without CSRF accepted: %d", r.StatusCode)
+	}
+	// Referrer-Policy: no-referrer makes browsers submit Origin: null; valid CSRF
+	// must allow the consent form to complete.
+	r := post("null", sess.CSRF)
+	if r.StatusCode != 302 {
+		t.Fatalf("Origin: null OAuth POST: %d", r.StatusCode)
+	}
+	// The Origin: null allowance is scoped to the OAuth authorize POST; a
+	// normal mutating API route must still reject opaque origins.
+	nullReq, err := http.NewRequest("POST", ts.URL+"/api/v1/keys", strings.NewReader(`{"name":"x","scopes":["projects:read"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullReq.Host = adminHost
+	nullReq.Header.Set("Content-Type", "application/json")
+	nullReq.Header.Set("Origin", "null")
+	nullReq.Header.Set("X-CSRF-Token", sess.CSRF)
+	nullReq.AddCookie(&http.Cookie{Name: "spaces_session", Value: sess.Token})
+	nullResp, err := http.DefaultClient.Do(nullReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullResp.Body.Close()
+	if nullResp.StatusCode != 403 {
+		t.Fatalf("Origin: null on /api/v1/keys accepted: %d", nullResp.StatusCode)
+	}
+	loc := r.Header.Get("Location")
+	if !strings.HasPrefix(loc, "https://chatgpt.com/cb?") || !strings.Contains(loc, "code=") || !strings.Contains(loc, "state=oauth-state") {
+		t.Fatalf("OAuth redirect missing code/state: %q", loc)
 	}
 }
 

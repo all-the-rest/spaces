@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -20,12 +22,13 @@ import (
 )
 
 var (
-	ErrForbidden  = errors.New("forbidden")
-	ErrNotFound   = errors.New("not found")
-	ErrConflict   = errors.New("conflict")
-	ErrInvalid    = errors.New("invalid input")
-	ErrClassified = errors.New("external sharing blocked by classification")
-	ErrTooLarge   = store.ErrTooLarge
+	ErrForbidden   = errors.New("forbidden")
+	ErrNotFound    = errors.New("not found")
+	ErrConflict    = errors.New("conflict")
+	ErrInvalid     = errors.New("invalid input")
+	ErrClassified  = errors.New("external sharing blocked by classification")
+	ErrTooLarge    = store.ErrTooLarge
+	ErrRateLimited = errors.New("too many requests")
 )
 
 // Principal is the authenticated actor for every operation.
@@ -186,7 +189,9 @@ type App struct {
 	DB            *sql.DB
 	Blob          *store.Store
 	Cfg           config.Config
+	secretKey     []byte // 256-bit key for recoverable MCP URL secrets
 	wakeMu        sync.Mutex
+	revealMu      sync.Mutex // serializes key reveal rate-limit checks
 	gcMu          sync.Mutex // serializes GC against blob-referencing commits
 	oidcMu        sync.Mutex
 	oidcCache     *oidcCacheEntry
@@ -211,7 +216,26 @@ func New(cfg config.Config) (*App, error) {
 		conn.Close()
 		return nil, err
 	}
-	a := &App{DB: conn, Blob: blobs, Cfg: cfg}
+	// A missing secret key on a database that already stores revealable
+	// ciphertexts must fail startup: silently generating a fresh key would
+	// permanently orphan every stored MCP URL secret (fail closed, ADR-008).
+	if _, statErr := os.Stat(filepath.Join(cfg.DataDir, "mcp-secrets.key")); errors.Is(statErr, os.ErrNotExist) {
+		var stored int
+		if qErr := conn.QueryRow(`SELECT COUNT(*) FROM mcp_keys WHERE secret_ciphertext <> ''`).Scan(&stored); qErr != nil {
+			conn.Close()
+			return nil, qErr
+		}
+		if stored > 0 {
+			conn.Close()
+			return nil, fmt.Errorf("mcp-secrets.key missing but %d MCP keys have stored secrets; restore the key file (refusing silent key rotation)", stored)
+		}
+	}
+	secretKey, err := loadOrCreateSecretKey(cfg.DataDir)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	a := &App{DB: conn, Blob: blobs, Cfg: cfg, secretKey: secretKey}
 	if err := a.seed(); err != nil {
 		conn.Close()
 		return nil, err
@@ -336,7 +360,13 @@ func ParseTime(s string) time.Time {
 	}
 	t, err := db.ParseTime(s)
 	if err != nil {
-		return time.Time{}
+		// Accept RFC3339Nano too (e.g. millisecond timestamps from the admin
+		// UI's toISOString) so expiry checks never silently become lenient.
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			return time.Time{}
+		}
+		return t
 	}
 	return t
 }

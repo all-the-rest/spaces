@@ -8,7 +8,7 @@ priv fn usage_text() -> str {
 spaces-blood-cli — Blood client for Spaces
 
 Usage:
-  spaces-blood-cli login [--server URL] [--key KEY | --key-stdin]
+  spaces-blood-cli login [--server URL] [--url MCP_URL] [--key KEY | --key-stdin]
   spaces-blood-cli workspaces list [--json]
   spaces-blood-cli projects list [--workspace ID] [--q QUERY] [--json]
   spaces-blood-cli init --project SLUG [--dir DIR] [--workspace ID] [--create] [--force]
@@ -23,7 +23,7 @@ Usage:
   spaces-blood-cli live-preview [--project SLUG] [--json]
   spaces-blood-cli version | --version | --help
 
-Config: ~/.config/spaces/config.json (or SPACES_CONFIG), env SPACES_SERVER / SPACES_API_KEY.
+Config: ~/.config/spaces/config.json (or SPACES_CONFIG), env SPACES_MCP_URL / SPACES_SERVER / SPACES_API_KEY.
 """
 }
 
@@ -107,29 +107,61 @@ priv fn resolve_project(c: Client, project: str, workspace: str, local: ProjectC
     fail CliError { status: 0u16, code: "NotFound", message: "project \"$want\" not found$hint" }
 }
 
-/// login [--server URL] [--key KEY | --key-stdin]
+/// login [--server URL] [--url MCP_URL] [--key KEY | --key-stdin]
 pub fn cmd_login(args: [str], cfg: Config) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
-    let opts = parse_args(args, ["key-stdin"], ["server", "key"])?
-    let srv = trim_server(opt_str(opts, "server", cfg.server))
-    if srv.is_empty() { err("spaces-blood-cli: --server is required"); return 1u8 }
+    let opts = parse_args(args, ["key-stdin"], ["server", "url", "key"])?
+    let explicit_server = trim_server(opt_str(opts, "server", ""))
     let key_flag = opt_str(opts, "key", "")
-    if !key_flag.is_empty() && !opt_bool(opts, "key-stdin") {
-        err("warning: --key passes a secret via argv; prefer --key-stdin or SPACES_API_KEY")
+    let url_flag = opt_str(opts, "url", "")
+    if !key_flag.is_empty() {
+        err("warning: --key passes a secret via argv; prefer --key-stdin or SPACES_MCP_URL")
     }
-    let secret = if opt_bool(opts, "key-stdin") {
+    if !url_flag.is_empty() {
+        err("warning: --url passes a secret via argv; prefer --key-stdin or SPACES_MCP_URL")
+    }
+    let input = if opt_bool(opts, "key-stdin") {
         read_stdin_line()?
+    } else if !url_flag.is_empty() {
+        url_flag
     } else if !key_flag.is_empty() {
         key_flag
     } else {
-        match std.sys.Env.var("SPACES_API_KEY") {
+        match std.sys.Env.var("SPACES_MCP_URL") {
             .Some(v) => v
-            .None => {
-                err("API key: ")
-                read_stdin_line()?
+            .None => match std.sys.Env.var("SPACES_API_KEY") {
+                .Some(v) => v
+                .None => {
+                    if explicit_server.is_empty() && cfg.server.is_empty() {
+                        err("MCP URL: ")
+                    } else {
+                        err("MCP URL or API key: ")
+                    }
+                    read_stdin_line()?
+                }
             }
         }
     }
-    if secret.is_empty() { err("spaces-blood-cli: empty API key"); return 1u8 }
+    if input.is_empty() { err("spaces-blood-cli: empty MCP URL or API key"); return 1u8 }
+    let srv = explicit_server.clone()
+    let secret = input.clone()
+    match parse_mcp_access(input) {
+        .Some((url_server, parsed_secret)) => {
+            if !srv.is_empty() && srv != url_server {
+                err("spaces-blood-cli: MCP URL server ${url_server} does not match --server ${srv}")
+                return 1u8
+            }
+            srv = url_server
+            secret = parsed_secret
+        }
+        .None => {
+            if srv.is_empty() { srv = trim_server(cfg.server) }
+            if srv.is_empty() {
+                err("spaces-blood-cli: an MCP URL (https://host/mcp/<secret>) or --server is required")
+                return 1u8
+            }
+        }
+    }
+    if secret.is_empty() { err("spaces-blood-cli: empty credential"); return 1u8 }
     let c = Client { server: srv.clone(), key: secret.clone(), retries: 0u64 }
     let auth = try auth_me(c)
     match auth {

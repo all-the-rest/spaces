@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -711,7 +713,24 @@ func (s *Server) restHandler() http.Handler {
 			writeErr(w, err)
 			return
 		}
+		key.URL = s.mcpURL(r, key.Key)
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusCreated, key)
+	})
+	mut("POST", "/keys/{id}/secret", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
+		rev, err := s.App.RevealAPIKey(p, r.PathValue("id"), clientIP(r))
+		if errors.Is(err, core.ErrRateLimited) {
+			w.Header().Set("Retry-After", strconv.Itoa(core.RevealRetryAfterSeconds))
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"key_id": rev.KeyID, "secret": rev.Secret, "url": s.mcpURL(r, rev.Secret),
+			"revealed_at": rev.RevealedAt, "reveal_count": rev.RevealCount,
+		})
 	})
 	mut("POST", "/setup-link", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
 		tok, err := s.createSetupLink(p)
@@ -733,6 +752,20 @@ func (s *Server) restHandler() http.Handler {
 		fmt.Fprint(w, OpenAPISpec())
 	})
 	return m
+}
+
+func (s *Server) mcpURL(r *http.Request, secret string) string {
+	return s.baseURL(r) + "/mcp/" + secret
+}
+
+// clientIP returns the unforgeable TCP peer address for reveal audit rows.
+// Forwarded headers (X-Forwarded-For/X-Real-IP) are deliberately not trusted:
+// any caller could spoof them and corrupt audit attribution.
+func clientIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func contains(list []string, s string) bool {
