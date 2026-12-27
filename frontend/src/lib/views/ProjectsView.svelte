@@ -212,7 +212,7 @@
   <div class="notice">
     <div class="notice-row">
       <span>{t('projects.livePreview')}<a href={livePreviewLink.url} target="_blank" rel="noopener noreferrer" class="mono">{livePreviewLink.url}</a>
-        <span class="muted small"> {t('projects.validUntil', { date: formatDate(livePreviewLink.expires_at) })}</span></span>
+        {#if livePreviewLink.expires_at}<span class="muted small"> {t('projects.validUntil', { date: formatDate(livePreviewLink.expires_at) })}</span>{/if}</span>
       <button type="button" class="btn-sm" onclick={revokeLivePreview}>{t('action.revoke')}</button>
     </div>
   </div>

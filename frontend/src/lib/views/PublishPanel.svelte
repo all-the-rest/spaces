@@ -176,7 +176,7 @@
           <div class="notice-row">
             <span>{t('publish.livePreviewLabel')}
               <a class="mono" href={livePreview.url} target="_blank" rel="noopener noreferrer">{livePreview.url}</a>
-              <span class="muted small"> {t('publish.until', { date: formatDate(livePreview.expires_at) })}</span></span>
+              {#if livePreview.expires_at}<span class="muted small"> {t('publish.until', { date: formatDate(livePreview.expires_at) })}</span>{/if}</span>
             <button type="button" class="btn btn-sm" disabled={busy} onclick={revokeLivePreview}>{t('action.revoke')}</button>
           </div>
         </div>

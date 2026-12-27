@@ -112,7 +112,7 @@ func TestMCPVerticalWorkflow(t *testing.T) {
 		t.Fatalf("preview: %v", preview)
 	}
 	live := call("create_live_preview", map[string]any{"project_id": pid})
-	if live["token"] == "" || live["url"] == "" || live["expires_at"] == "" || live["project_id"] != pid {
+	if live["token"] == "" || live["url"] == "" || live["expires_at"] != "" || live["project_id"] != pid {
 		t.Fatalf("create_live_preview: %v", live)
 	}
 	published := call("publish_project", map[string]any{"project_id": pid, "confirm_classification": true})

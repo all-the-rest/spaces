@@ -514,7 +514,7 @@ func buildCatalog(app *core.App) []tool {
 				}
 				return map[string]any{"token": sh.Token, "expires_at": sh.ExpiresAt, "url": app.PreviewURL(sh)}, nil
 			}},
-		{Name: "create_live_preview", Description: "Create a short-lived live preview link that follows the current working state via SSE.", Scope: "shares:write",
+		{Name: "create_live_preview", Description: "Create a non-expiring, login-gated live preview link that follows the current working state via SSE.", Scope: "shares:write",
 			Input: object(map[string]any{"project_id": strProp("Project ID")}, "project_id"),
 			Call: func(_ context.Context, p core.Principal, a map[string]any, _ map[string]any) (any, error) {
 				projectID := argStr(a, "project_id")
