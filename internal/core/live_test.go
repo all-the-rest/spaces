@@ -22,7 +22,7 @@ func TestLivePreviewCreateResolveExpireRevoke(t *testing.T) {
 	if len(lp.Token) != 64 || lp.TokenHash != HashToken(lp.Token) || lp.TokenHash == lp.Token {
 		t.Fatalf("invalid token properties: %+v", lp)
 	}
-	if lp.Label != "Live preview" || lp.CreatedBy != "Admin" || lp.RevokedAt != "" || lp.ExpiresAt == "" {
+	if lp.Label != "Live preview" || lp.CreatedBy != "Admin" || lp.RevokedAt != "" || lp.ExpiresAt != "" {
 		t.Fatalf("unexpected live preview metadata: %+v", lp)
 	}
 	if len(lp.ID) < 8 || lp.ID[:4] != "lvp_" {
@@ -87,6 +87,107 @@ func TestLivePreviewCreateResolveExpireRevoke(t *testing.T) {
 	}
 }
 
+func TestLiveAccessGrantAuthorizationAndSingleUse(t *testing.T) {
+	a, admin := newTestApp(t)
+	pr := createTestProject(t, a, admin, "all-the-rest", "live-grant")
+	lp, err := a.CreateLivePreview(admin, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := memberPrincipal()
+	projectReadOnly := Principal{UserID: member.UserID, Scopes: map[string]bool{"projects:read": true}}
+	if _, _, err := a.MintLiveAccessGrant(projectReadOnly, lp.Token); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("grant minted without files:read: %v", err)
+	}
+	projectAndFilesRead := Principal{UserID: member.UserID, Scopes: map[string]bool{
+		"projects:read": true, "files:read": true,
+	}}
+	if _, _, err := a.MintLiveAccessGrant(projectAndFilesRead, lp.Token); err != nil {
+		t.Fatalf("grant rejected with project and file read access: %v", err)
+	}
+	noAccess := Principal{UserID: "usr_no_workspace_member", Scopes: map[string]bool{"projects:read": true}}
+	if _, _, err := a.MintLiveAccessGrant(noAccess, lp.Token); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("grant minted without project access: %v", err)
+	}
+
+	grant, got, err := a.MintLiveAccessGrant(admin, lp.Token)
+	if err != nil || got.ID != lp.ID || len(grant) != 64 {
+		t.Fatalf("mint grant: lp=%+v grant length=%d err=%v", got, len(grant), err)
+	}
+	if _, err := a.ValidateLiveAccessGrant(grant, lp.Token); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("unconsumed grant validated: %v", err)
+	}
+	other, err := a.CreateLivePreview(admin, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.ConsumeLiveAccessGrant(grant, other.Token, pr.WorkspaceID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("grant consumed for another preview: %v", err)
+	}
+	if _, _, err := a.ConsumeLiveAccessGrant(grant, lp.Token, "photography"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("grant consumed on another workspace: %v", err)
+	}
+	sessionToken, consumed, err := a.ConsumeLiveAccessGrant(grant, lp.Token, pr.WorkspaceID)
+	if err != nil || consumed.ID != lp.ID || sessionToken == "" || sessionToken == grant {
+		t.Fatalf("consume/rotate grant: lp=%+v session length=%d err=%v", consumed, len(sessionToken), err)
+	}
+	if _, err := a.ValidateLiveAccessGrant(grant, lp.Token); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("burned handoff grant validated: %v", err)
+	}
+	sessionExpiry, err := a.ValidateLiveAccessGrant(sessionToken, lp.Token)
+	if err != nil || !sessionExpiry.After(timeNow()) {
+		t.Fatalf("rotated session grant did not validate: expiry=%v err=%v", sessionExpiry, err)
+	}
+	if _, err := a.ValidateLiveAccessGrant(sessionToken, other.Token); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("grant accepted for another live preview: %v", err)
+	}
+	if _, _, err := a.ConsumeLiveAccessGrant(grant, lp.Token, pr.WorkspaceID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("handoff grant replay accepted: %v", err)
+	}
+
+	concurrentGrant, _, err := a.MintLiveAccessGrant(admin, lp.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type consumeResult struct {
+		session string
+		err     error
+	}
+	results := make(chan consumeResult, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			session, _, err := a.ConsumeLiveAccessGrant(concurrentGrant, lp.Token, pr.WorkspaceID)
+			results <- consumeResult{session: session, err: err}
+		}()
+	}
+	wg.Wait()
+	close(results)
+	successes := 0
+	for result := range results {
+		if result.err == nil && result.session != "" {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("concurrent handoff consume successes=%d, want 1", successes)
+	}
+
+	expired, _, err := a.MintLiveAccessGrant(admin, lp.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.Exec(`UPDATE live_access_grants SET expires_at=? WHERE token_hash=?`,
+		FormatTime(timeNow().Add(-time.Minute)), HashToken(expired)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.ConsumeLiveAccessGrant(expired, lp.Token, pr.WorkspaceID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expired grant accepted: %v", err)
+	}
+}
+
 func TestLivePreviewClassificationAndCleanup(t *testing.T) {
 	a, admin := newTestApp(t)
 	red, err := a.CreateProject(admin, "photography", "red-live", "", "RED", "confidential", "")
@@ -108,6 +209,43 @@ func TestLivePreviewClassificationAndCleanup(t *testing.T) {
 	var count int
 	if err := a.DB.QueryRow(`SELECT COUNT(*) FROM live_previews WHERE id=?`, lp.ID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("expired live preview not purged: count=%d err=%v", count, err)
+	}
+	expiringLP, err := a.CreateLivePreview(admin, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredGrant, _, err := a.MintLiveAccessGrant(admin, expiringLP.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.Exec(`UPDATE live_access_grants SET expires_at=? WHERE token_hash=?`,
+		FormatTime(timeNow().Add(-time.Minute)), HashToken(expiredGrant)); err != nil {
+		t.Fatal(err)
+	}
+	revokedLP, err := a.CreateLivePreview(admin, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedGrant, _, err := a.MintLiveAccessGrant(admin, revokedLP.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RevokeLivePreview(admin, revokedLP.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.DB.Exec(`UPDATE live_previews SET revoked_at=? WHERE id=?`,
+		FormatTime(timeNow().Add(-91*24*time.Hour)), revokedLP.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.cleanupExpired()
+	for _, token := range []string{expiredGrant, revokedGrant} {
+		if err := a.DB.QueryRow(`SELECT COUNT(*) FROM live_access_grants WHERE token_hash=?`,
+			HashToken(token)).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("expired/revoked live grant not purged: count=%d err=%v", count, err)
+		}
+	}
+	if err := a.DB.QueryRow(`SELECT COUNT(*) FROM live_previews WHERE id=?`, revokedLP.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("old revoked live preview not purged: count=%d err=%v", count, err)
 	}
 	// Classification change to RED is also enforced when resolving the working manifest.
 	lp2, err := a.CreateLivePreview(admin, pr.ID)

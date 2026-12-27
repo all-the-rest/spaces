@@ -36,10 +36,14 @@ retention decisions, processor agreements and risk assessment.
 - Temporary upload files, abandoned upload sessions and upload/download URLs expire and
   are purged; temporary URLs carry no permanent credentials (MCP random URLs are the
   explicit opt-in exception above).
-- Live-preview tokens are 256-bit random values stored only as SHA-256 hashes, expire after
-  `SPACES_TEMP_URL_TTL`, can be revoked immediately and are served with
+- Live-preview tokens are 256-bit random values stored only as SHA-256 hashes and do not
+  expire; they can be revoked immediately. Viewing requires an authenticated user with
+  project and file-read access. A 24-hour handoff grant is single-use and burned when
+  exchanged for a rotated HttpOnly cookie credential scoped to the `share.*` preview
+  path. Live viewer/content/events are served with
   `Cache-Control: private, no-store` and `X-Robots-Tag: noindex, nofollow, noarchive`.
-  Revoked/expired sessions are purged by the central expired-resource cleanup.
+  SSE ends at grant expiry (and is capped at 30 minutes); expired grants and live previews
+  revoked for at least 90 days are removed by central cleanup.
 
 ## Confidentiality classifications
 

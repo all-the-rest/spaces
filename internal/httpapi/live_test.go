@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/all-the-rest/spaces/internal/config"
 	"github.com/all-the-rest/spaces/internal/core"
 	"github.com/all-the-rest/spaces/internal/mcp"
 )
@@ -45,6 +47,85 @@ func hostReq(t *testing.T, method, url, host, token string, body any) *http.Resp
 	return resp
 }
 
+func hostReqNoRedirect(t *testing.T, method, target, host, token string, body any, cookie *http.Cookie) *http.Response {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = strings.NewReader(string(b))
+	}
+	req, err := http.NewRequest(method, target, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = host
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func liveAccessCookie(t *testing.T, baseURL, adminHost, shareHost, key, liveToken string) *http.Cookie {
+	t.Helper()
+	handoff := hostReqNoRedirect(t, "GET", baseURL+"/auth/live-handoff?token="+liveToken, adminHost, key, nil, nil)
+	readBody(t, handoff)
+	if handoff.StatusCode != http.StatusFound {
+		t.Fatalf("live handoff: %d %v", handoff.StatusCode, handoff.Header)
+	}
+	location, err := url.Parse(handoff.Header.Get("Location"))
+	if err != nil || location.Scheme != "http" || location.Host != shareHost || location.Path != "/live-auth/"+liveToken {
+		t.Fatalf("unexpected live handoff location: %q (%v)", handoff.Header.Get("Location"), err)
+	}
+	handoffGrant := location.Query().Get("h")
+	if handoffGrant == "" {
+		t.Fatal("live handoff URL has no grant")
+	}
+	exchange := hostReqNoRedirect(t, "GET", baseURL+location.RequestURI(), shareHost, "", nil, nil)
+	readBody(t, exchange)
+	if exchange.StatusCode != http.StatusSeeOther {
+		t.Fatalf("live grant exchange: %d %v", exchange.StatusCode, exchange.Header)
+	}
+	var liveCookie *http.Cookie
+	for _, cookie := range exchange.Cookies() {
+		if cookie.Name == "spaces_live_"+liveToken[:16] {
+			if !cookie.HttpOnly || cookie.Secure || cookie.Path != "/live/"+liveToken+"/" || cookie.MaxAge != 86400 ||
+				cookie.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("unexpected live access cookie attributes: %+v", cookie)
+			}
+			liveCookie = cookie
+			break
+		}
+	}
+	if liveCookie == nil {
+		t.Fatalf("live access cookie missing: %v", exchange.Header)
+	}
+	if liveCookie.Value == handoffGrant {
+		t.Fatal("live handoff grant was not rotated before setting the cookie")
+	}
+	replayed := hostReqNoRedirect(t, "GET", baseURL+location.RequestURI(), shareHost, "", nil, nil)
+	readBody(t, replayed)
+	if replayed.StatusCode != http.StatusForbidden {
+		t.Fatalf("burned handoff URL replay status: %d", replayed.StatusCode)
+	}
+	return liveCookie
+}
+
 func readBody(t *testing.T, resp *http.Response) string {
 	t.Helper()
 	defer resp.Body.Close()
@@ -55,7 +136,7 @@ func readBody(t *testing.T, resp *http.Response) string {
 	return string(b)
 }
 
-func openSSE(t *testing.T, url, host string) (*http.Response, *bufio.Reader, context.CancelFunc) {
+func openSSE(t *testing.T, url, host string, cookies ...*http.Cookie) (*http.Response, *bufio.Reader, context.CancelFunc) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -64,6 +145,9 @@ func openSSE(t *testing.T, url, host string) (*http.Response, *bufio.Reader, con
 		t.Fatal(err)
 	}
 	req.Host = host
+	if len(cookies) > 0 && cookies[0] != nil {
+		req.AddCookie(cookies[0])
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		cancel()
@@ -98,6 +182,133 @@ func readSSEEvent(t *testing.T, rd *bufio.Reader) (string, string) {
 		} else if strings.HasPrefix(line, "data: ") {
 			data = strings.TrimPrefix(line, "data: ")
 		}
+	}
+}
+
+func TestLiveStreamDeadline(t *testing.T) {
+	now := time.Date(2026, time.December, 27, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name        string
+		liveExpiry  time.Time
+		grantExpiry time.Time
+		want        time.Time
+	}{
+		{
+			name:        "grant earliest wins",
+			liveExpiry:  now.Add(20 * time.Minute),
+			grantExpiry: now.Add(5 * time.Minute),
+			want:        now.Add(5 * time.Minute),
+		},
+		{
+			name:        "live preview earliest wins",
+			liveExpiry:  now.Add(5 * time.Minute),
+			grantExpiry: now.Add(20 * time.Minute),
+			want:        now.Add(5 * time.Minute),
+		},
+		{
+			name:        "cap wins",
+			liveExpiry:  now.Add(time.Hour),
+			grantExpiry: now.Add(2 * time.Hour),
+			want:        now.Add(sseMaxStream),
+		},
+		{
+			name: "zero expiries ignored",
+			want: now.Add(sseMaxStream),
+		},
+		{
+			name:       "zero grant ignored",
+			liveExpiry: now.Add(10 * time.Minute),
+			want:       now.Add(10 * time.Minute),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := liveStreamDeadline(now, tc.liveExpiry, tc.grantExpiry)
+			if !got.Equal(tc.want) {
+				t.Fatalf("deadline=%s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOIDCReturnPathValidation(t *testing.T) {
+	cases := []struct {
+		path  string
+		valid bool
+	}{
+		{path: "/", valid: true},
+		{path: "/auth/live-handoff?token=abc", valid: true},
+		{path: "relative/path", valid: false},
+		{path: "https://evil.example/x", valid: false},
+		{path: "//evil", valid: false},
+		{path: `\evil`, valid: false},
+		{path: `/auth\evil`, valid: false},
+		{path: "/%5cevil", valid: false},
+		{path: "/%2f%2fevil", valid: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			if got := validOIDCReturnPath(tc.path); got != tc.valid {
+				t.Fatalf("validOIDCReturnPath(%q)=%t, want %t", tc.path, got, tc.valid)
+			}
+		})
+	}
+}
+
+func TestApplyOIDCNextCookie(t *testing.T) {
+	_, app, _ := setupTestServer(t)
+	server := &Server{App: app}
+	for _, tc := range []struct {
+		name       string
+		next       string
+		wantValue  string
+		wantMaxAge int
+	}{
+		{name: "valid", next: "/auth/live-handoff?token=abc", wantValue: "/auth/live-handoff?token=abc", wantMaxAge: 600},
+		{name: "absent", wantMaxAge: -1},
+		{name: "hostile", next: "https://evil.example/x", wantMaxAge: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", "http://spaces.all.the.rest/auth/oidc/redirect", nil)
+			server.applyOIDCNextCookie(recorder, req, tc.next)
+			cookies := recorder.Result().Cookies()
+			if len(cookies) != 1 {
+				t.Fatalf("got %d cookies, want 1", len(cookies))
+			}
+			cookie := cookies[0]
+			if cookie.Name != "spaces_oidc_next" || cookie.Value != tc.wantValue ||
+				cookie.Path != "/auth/oidc" || !cookie.HttpOnly || cookie.Secure ||
+				cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != tc.wantMaxAge {
+				t.Fatalf("unexpected OIDC next cookie: %+v", cookie)
+			}
+		})
+	}
+}
+
+func TestOIDCRedirectClearsNextCookieWhenOIDCUnavailable(t *testing.T) {
+	ts, app, _ := setupTestServerWithConfig(t, func(cfg *config.Config) {
+		cfg.OIDCIssuer = ""
+	})
+	adminHost := app.Cfg.AdminHosts[0]
+	for _, next := range []string{"/auth/live-handoff?token=abc", ""} {
+		t.Run(next, func(t *testing.T) {
+			target := ts.URL + "/auth/oidc/redirect"
+			if next != "" {
+				target += "?next=" + url.QueryEscape(next)
+			}
+			resp := hostReqNoRedirect(t, "GET", target, adminHost, "", nil, nil)
+			readBody(t, resp)
+			var lastNextCookie *http.Cookie
+			for _, cookie := range resp.Cookies() {
+				if cookie.Name == "spaces_oidc_next" {
+					lastNextCookie = cookie
+				}
+			}
+			if lastNextCookie == nil || lastNextCookie.Value != "" || lastNextCookie.MaxAge >= 0 {
+				t.Fatalf("OIDC error left an active next cookie: header=%v cookie=%+v", resp.Header, lastNextCookie)
+			}
+		})
 	}
 }
 
@@ -137,16 +348,102 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 		URL string `json:"url"`
 	}
 	_ = json.Unmarshal([]byte(body), &created)
-	if len(created.Token) != 64 || created.URL != "http://share.all-the.rest/live/"+created.Token+"/" || created.ExpiresAt == "" {
+	if len(created.Token) != 64 || created.URL != "http://share.all-the.rest/live/"+created.Token+"/" || created.ExpiresAt != "" {
 		t.Fatalf("bad live preview response: %s", body)
 	}
 	if strings.Contains(body, created.TokenHash) && created.TokenHash != "" {
 		t.Fatalf("token hash leaked in REST response: %s", body)
 	}
 	tok := created.Token
+	liveRequest := func(method, target string, cookie *http.Cookie) *http.Response {
+		t.Helper()
+		return hostReqNoRedirect(t, method, target, shareHost, "", nil, cookie)
+	}
+
+	// Requests without a grant bounce to admin; dead tokens fail closed.
+	resp = liveRequest("GET", ts.URL+"/live/"+tok+"/", nil)
+	readBody(t, resp)
+	location := resp.Header.Get("Location")
+	hasExpectedAdminHandoff := strings.Contains(location, "/auth/live-handoff?token=")
+	hasLiveToken := strings.Contains(location, tok)
+	if resp.StatusCode != http.StatusFound || !hasExpectedAdminHandoff || !hasLiveToken {
+		t.Fatalf("viewer without cookie did not redirect to handoff: %d location=%q token=%q handoff=%t token=%t",
+			resp.StatusCode, location, tok, hasExpectedAdminHandoff, hasLiveToken)
+	}
+	adminRedirect, err := url.Parse(location)
+	if err != nil || len(app.Cfg.AdminHosts) == 0 || adminRedirect.Host != app.Cfg.AdminHosts[0] {
+		t.Fatalf("handoff did not target first admin host: %q err=%v", location, err)
+	}
+	resp = liveRequest("GET", ts.URL+"/live/"+tok+"/content/", nil)
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("content without cookie did not redirect: %d", resp.StatusCode)
+	}
+	resp = hostReqNoRedirect(t, "GET", ts.URL+"/auth/live-handoff?token="+tok, adminHost, "", nil, nil)
+	readBody(t, resp)
+	oidcRedirect, oidcErr := url.Parse(resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusFound || oidcErr != nil || oidcRedirect.Path != "/auth/oidc/redirect" ||
+		oidcRedirect.Query().Get("next") != "/auth/live-handoff?token="+tok {
+		t.Fatalf("unauthenticated handoff: %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if _, err := app.DB.Exec(`INSERT INTO users(id,subject,email,display_name,is_admin,created_at)
+		VALUES('usr_guest','test:guest','guest@example.test','Guest',0,'2026-01-01T00:00:00.000000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	guestKey, err := app.CreateAPIKey(core.Principal{UserID: "usr_admin", IsAdmin: true, Scopes: map[string]bool{"admin": true}},
+		"usr_guest", "guest", []string{"projects:read"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp = hostReqNoRedirect(t, "GET", ts.URL+"/auth/live-handoff?token="+tok, adminHost, guestKey.Key, nil, nil)
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("handoff without project access: %d", resp.StatusCode)
+	}
+	resp = hostReqNoRedirect(t, "GET", ts.URL+"/auth/live-handoff?token="+strings.Repeat("0", 64), adminHost, key, nil, nil)
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("handoff for unknown live token: %d", resp.StatusCode)
+	}
+	resp = liveRequest("GET", ts.URL+"/live-auth/"+tok+"?h=wrong-grant", nil)
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("exchange with wrong grant: %d", resp.StatusCode)
+	}
+	liveCookie := liveAccessCookie(t, ts.URL, adminHost, shareHost, key, tok)
+	resp = liveRequest("GET", ts.URL+"/live-auth/"+tok+"?h="+url.QueryEscape(liveCookie.Value), nil)
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("replayed live grant: %d", resp.StatusCode)
+	}
+	wrongShareHost := "share.reisinger.pictures"
+	for _, path := range []string{"/live/" + tok + "/", "/live/" + tok + "/content/"} {
+		resp = hostReqNoRedirect(t, "GET", ts.URL+path, wrongShareHost, "", nil, liveCookie)
+		readBody(t, resp)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("live request on wrong share workspace %q: %d", path, resp.StatusCode)
+		}
+	}
+	wrongHostHandoff := hostReqNoRedirect(t, "GET", ts.URL+"/auth/live-handoff?token="+tok, adminHost, key, nil, nil)
+	readBody(t, wrongHostHandoff)
+	wrongHostLocation, err := url.Parse(wrongHostHandoff.Header.Get("Location"))
+	if wrongHostHandoff.StatusCode != http.StatusFound || err != nil {
+		t.Fatalf("mint cross-workspace test grant: %d %q", wrongHostHandoff.StatusCode, wrongHostHandoff.Header.Get("Location"))
+	}
+	wrongHostExchangeURL := ts.URL + wrongHostLocation.RequestURI()
+	resp = hostReqNoRedirect(t, "GET", wrongHostExchangeURL, wrongShareHost, "", nil, nil)
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-workspace grant exchange: %d", resp.StatusCode)
+	}
+	resp = hostReqNoRedirect(t, "GET", wrongHostExchangeURL, shareHost, "", nil, nil)
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("correct-workspace exchange after wrong-host attempt: %d", resp.StatusCode)
+	}
 
 	// Trusted viewer page headers and CSP.
-	resp = hostReq(t, "GET", ts.URL+"/live/"+tok+"/", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/"+tok+"/", liveCookie)
 	body = readBody(t, resp)
 	if resp.StatusCode != 200 {
 		t.Fatalf("viewer: %d %s", resp.StatusCode, body)
@@ -172,7 +469,7 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 	}
 
 	// Content headers, framing exception and current working manifest.
-	resp = hostReq(t, "GET", ts.URL+"/live/"+tok+"/content/", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/"+tok+"/content/", liveCookie)
 	body = readBody(t, resp)
 	if resp.StatusCode != 200 || body != "<h1>One</h1>" {
 		t.Fatalf("live content: %d %q", resp.StatusCode, body)
@@ -188,7 +485,7 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 			t.Fatalf("content CSP missing %q: %s", part, ccsp)
 		}
 	}
-	resp = hostReq(t, "GET", ts.URL+"/live/"+tok+"/content/assets/style.css", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/"+tok+"/content/assets/style.css", liveCookie)
 	body = readBody(t, resp)
 	if resp.StatusCode != 200 || body != "body{}" {
 		t.Fatalf("content subpath: %d %q", resp.StatusCode, body)
@@ -224,12 +521,13 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 		URL string `json:"url"`
 	}
 	_ = json.Unmarshal([]byte(body), &created2)
-	resp = hostReq(t, "GET", ts.URL+"/live/"+created2.Token+"/", shareHost, "", nil)
+	staticCookie := liveAccessCookie(t, ts.URL, adminHost, shareHost, key, created2.Token)
+	resp = liveRequest("GET", ts.URL+"/live/"+created2.Token+"/", staticCookie)
 	body = readBody(t, resp)
 	if resp.StatusCode != 200 || !strings.Contains(body, `sandbox="allow-same-origin"`) || strings.Contains(body, "allow-scripts") {
 		t.Fatalf("static viewer must omit allow-scripts: %d %s", resp.StatusCode, body)
 	}
-	resp = hostReq(t, "GET", ts.URL+"/live/"+created2.Token+"/content/", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/"+created2.Token+"/content/", staticCookie)
 	body = readBody(t, resp)
 	if resp.StatusCode != 200 || body != "<h1>Static</h1>" {
 		t.Fatalf("static live content: %d %q", resp.StatusCode, body)
@@ -240,18 +538,18 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 	}
 
 	// Invalid / expired tokens return 404.
-	resp = hostReq(t, "GET", ts.URL+"/live/"+strings.Repeat("0", 64)+"/", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/"+strings.Repeat("0", 64)+"/", nil)
 	readBody(t, resp)
 	if resp.StatusCode != 404 {
 		t.Fatalf("invalid viewer token: %d", resp.StatusCode)
 	}
-	resp = hostReq(t, "GET", ts.URL+"/live/short/content/", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/short/content/", nil)
 	readBody(t, resp)
 	if resp.StatusCode != 404 {
 		t.Fatalf("short content token: %d", resp.StatusCode)
 	}
 	// SSE: initial revision and update after write_files.
-	sseResp, rd, cancel := openSSE(t, ts.URL+"/live/"+tok+"/events", shareHost)
+	sseResp, rd, cancel := openSSE(t, ts.URL+"/live/"+tok+"/events", shareHost, liveCookie)
 	if sseResp.Header.Get("Content-Type") != "text/event-stream" ||
 		sseResp.Header.Get("X-Accel-Buffering") != "no" || sseResp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("SSE headers: %v", sseResp.Header)
@@ -268,7 +566,7 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 	if ev != "rev" || !strings.Contains(data, `"revision":3`) {
 		t.Fatalf("updated SSE: %s %s", ev, data)
 	}
-	resp = hostReq(t, "GET", ts.URL+"/live/"+tok+"/content/", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/"+tok+"/content/", liveCookie)
 	body = readBody(t, resp)
 	if body != "<h1>Two</h1>" {
 		t.Fatalf("live content did not follow write: %q", body)
@@ -282,7 +580,7 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(body, `"revoked":true`) {
 		t.Fatalf("revoke: %d %s", resp.StatusCode, body)
 	}
-	resp = hostReq(t, "GET", ts.URL+"/live/"+tok+"/content/", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/"+tok+"/content/", liveCookie)
 	readBody(t, resp)
 	if resp.StatusCode != 404 {
 		t.Fatalf("revoked live preview still served: %d", resp.StatusCode)
@@ -296,10 +594,11 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 		URL string `json:"url"`
 	}
 	_ = json.Unmarshal([]byte(body), &expired)
+	expiredCookie := liveAccessCookie(t, ts.URL, adminHost, shareHost, key, expired.Token)
 	if _, err := app.DB.Exec(`UPDATE live_previews SET expires_at=? WHERE id=?`, core.FormatTime(time.Now().Add(-time.Minute)), expired.ID); err != nil {
 		t.Fatal(err)
 	}
-	resp = hostReq(t, "GET", ts.URL+"/live/"+expired.Token+"/events", shareHost, "", nil)
+	resp = liveRequest("GET", ts.URL+"/live/"+expired.Token+"/events", expiredCookie)
 	readBody(t, resp)
 	if resp.StatusCode != 404 {
 		t.Fatalf("expired SSE token: %d", resp.StatusCode)
@@ -325,7 +624,7 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 	srv2 := &Server{App: reopened, MCP: mcp.Handler(reopened, func(*http.Request) (core.Principal, error) { return core.Principal{}, core.ErrForbidden })}
 	ts2 := httptest.NewServer(srv2.Handler())
 	defer ts2.Close()
-	resp = hostReq(t, "GET", ts2.URL+"/live/"+tok+"/content/", shareHost, "", nil)
+	resp = hostReqNoRedirect(t, "GET", ts2.URL+"/live/"+tok+"/content/", shareHost, "", nil, liveCookie)
 	readBody(t, resp)
 	if resp.StatusCode != 404 {
 		t.Fatalf("revoked state lost after restart: %d", resp.StatusCode)
@@ -336,7 +635,8 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp = hostReq(t, "GET", ts2.URL+"/live/"+persisted.Token+"/content/", shareHost, "", nil)
+	persistedCookie := liveAccessCookie(t, ts2.URL, adminHost, shareHost, key, persisted.Token)
+	resp = hostReqNoRedirect(t, "GET", ts2.URL+"/live/"+persisted.Token+"/content/", shareHost, "", nil, persistedCookie)
 	body = readBody(t, resp)
 	if resp.StatusCode != 200 || body != "<h1>Two</h1>" {
 		t.Fatalf("persisted live content after restart: %d %q", resp.StatusCode, body)
@@ -723,7 +1023,8 @@ func TestSSERevocationAndClassificationChecks(t *testing.T) {
 		URL string `json:"url"`
 	}
 	_ = json.Unmarshal([]byte(body), &lp)
-	sseResp, rd, cancel := openSSE(t, ts.URL+"/live/"+lp.Token+"/events", shareHost)
+	liveCookie := liveAccessCookie(t, ts.URL, adminHost, shareHost, key, lp.Token)
+	sseResp, rd, cancel := openSSE(t, ts.URL+"/live/"+lp.Token+"/events", shareHost, liveCookie)
 	ev, data := readSSEEvent(t, rd)
 	if ev != "rev" || !strings.Contains(data, `"revision":2`) {
 		t.Fatalf("initial live SSE: %s %s", ev, data)
@@ -746,7 +1047,8 @@ func TestSSERevocationAndClassificationChecks(t *testing.T) {
 		URL string `json:"url"`
 	}
 	_ = json.Unmarshal([]byte(body), &lp2)
-	sseResp, rd, cancel = openSSE(t, ts.URL+"/live/"+lp2.Token+"/events", shareHost)
+	liveCookie2 := liveAccessCookie(t, ts.URL, adminHost, shareHost, key, lp2.Token)
+	sseResp, rd, cancel = openSSE(t, ts.URL+"/live/"+lp2.Token+"/events", shareHost, liveCookie2)
 	ev, data = readSSEEvent(t, rd)
 	if ev != "rev" {
 		t.Fatalf("initial live SSE: %s %s", ev, data)

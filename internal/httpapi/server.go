@@ -36,6 +36,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.protectedResourceMetadata)
 	mux.HandleFunc("GET /auth/oidc/redirect", s.oidcRedirect)
 	mux.HandleFunc("GET /auth/oidc/callback", s.oidcCallback)
+	mux.HandleFunc("GET /auth/live-handoff", s.liveHandoff)
 	mux.HandleFunc("POST /auth/logout", s.logout)
 	mux.HandleFunc("GET /auth/me", s.authMe)
 	mux.HandleFunc("POST /auth/setup", s.authSetup)
@@ -65,6 +66,10 @@ func (s *Server) hostRouter(admin http.Handler) http.Handler {
 		if ws, kind := s.App.Cfg.WorkspaceByHost(host); kind != "" {
 			if kind == "share" && strings.HasPrefix(r.URL.Path, "/share-auth/") {
 				s.ShareAuthPost(w, r)
+				return
+			}
+			if kind == "share" && strings.HasPrefix(r.URL.Path, "/live-auth/") {
+				s.liveAuthExchange(w, r, ws)
 				return
 			}
 			if s.liveHandler(w, r, ws, kind) {

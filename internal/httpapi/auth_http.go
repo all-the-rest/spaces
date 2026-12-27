@@ -43,12 +43,36 @@ func (s *Server) baseURL(r *http.Request) string {
 	return "https://" + r.Host
 }
 
+func validOIDCReturnPath(next string) bool {
+	if next == "" || strings.HasPrefix(next, "//") || strings.Contains(next, "\\") {
+		return false
+	}
+	parsed, err := url.Parse(next)
+	return err == nil && parsed.Scheme == "" && parsed.Host == "" &&
+		strings.HasPrefix(parsed.Path, "/") && !strings.HasPrefix(parsed.Path, "//") &&
+		!strings.Contains(parsed.Path, "\\")
+}
+
+func (s *Server) applyOIDCNextCookie(w http.ResponseWriter, r *http.Request, next string) {
+	cookie := &http.Cookie{
+		Name: "spaces_oidc_next", Path: "/auth/oidc", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, Secure: s.secureCookies(r), MaxAge: -1,
+	}
+	if validOIDCReturnPath(next) {
+		cookie.Value = next
+		cookie.MaxAge = 600
+	}
+	http.SetCookie(w, cookie)
+}
+
 func (s *Server) oidcRedirect(w http.ResponseWriter, r *http.Request) {
 	flow, location, err := s.App.BeginOIDC()
 	if err != nil {
+		s.applyOIDCNextCookie(w, r, "")
 		writeErr(w, err)
 		return
 	}
+	s.applyOIDCNextCookie(w, r, r.URL.Query().Get("next"))
 	http.SetCookie(w, &http.Cookie{
 		Name: "spaces_oidc_tx", Value: flow.State, Path: "/auth/oidc",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.secureCookies(r), MaxAge: 600,
@@ -57,6 +81,14 @@ func (s *Server) oidcRedirect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	next := ""
+	if nextCookie, err := r.Cookie("spaces_oidc_next"); err == nil && validOIDCReturnPath(nextCookie.Value) {
+		next = nextCookie.Value
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: "spaces_oidc_next", Value: "", Path: "/auth/oidc",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.secureCookies(r), MaxAge: -1,
+	})
 	c, err := r.Cookie("spaces_oidc_tx")
 	if err != nil {
 		http.Error(w, "invalid oidc transaction", http.StatusForbidden)
@@ -74,7 +106,10 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, sess.Token)
-	http.Redirect(w, r, "/", http.StatusFound)
+	if next == "" {
+		next = "/"
+	}
+	http.Redirect(w, r, next, http.StatusFound)
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {

@@ -97,7 +97,7 @@ var routeSummaries = map[string]string{
 	"POST /projects/{id}/publish":       "Publish snapshot to public origin",
 	"POST /projects/{id}/unpublish":     "Deactivate public deployments",
 	"POST /projects/{id}/preview":       "Create private preview share",
-	"POST /projects/{id}/live-preview":  "Create short-lived live preview session",
+	"POST /projects/{id}/live-preview":  "Create non-expiring, revocable live preview session",
 	"POST /live-previews/{id}/revoke":   "Revoke live preview session immediately",
 	"GET /projects/{id}/deployments":    "List deployments",
 	"POST /deployments/{id}/rollback":   "Rollback to previous deployment",
@@ -225,7 +225,7 @@ var openAPIPaths = `paths:
   /projects/{id}/preview:
     post: {summary: Create private preview share, responses: {'201': {description: Preview token}}}
   /projects/{id}/live-preview:
-    post: {summary: Create short-lived live preview session, responses: {'201': {description: Live preview token and URL}}}
+    post: {summary: Create non-expiring, revocable live preview session, responses: {'201': {description: Live preview token and URL}}}
   /live-previews/{id}/revoke:
     post: {summary: Revoke live preview session immediately, responses: {'200': {description: Revoked}}}
   /projects/{id}/deployments:

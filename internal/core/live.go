@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/all-the-rest/spaces/internal/db"
 )
@@ -13,8 +14,9 @@ const (
 	liveMaxSubscribersTotal  = 128
 )
 
-// LivePreview is a short-lived, revocable session that follows the working
-// manifest of a project. The plaintext token is returned only on creation.
+// LivePreview is a non-expiring, revocable session that follows the working
+// manifest of a project. Access is gated by short-lived grants. The plaintext
+// token is returned only on creation.
 type LivePreview struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"project_id"`
@@ -39,8 +41,9 @@ func scanLivePreview(row interface{ Scan(...any) error }) (LivePreview, error) {
 	return lp, err
 }
 
-// CreateLivePreview creates a token for live viewing of the current working tree.
-// No snapshot or share is created.
+// CreateLivePreview creates a non-expiring, revocable token for live viewing of
+// the current working tree. Opening the preview requires a short-lived access
+// grant. No snapshot or share is created.
 func (a *App) CreateLivePreview(p Principal, projectID string) (LivePreview, error) {
 	if !p.Has("shares:write") {
 		return LivePreview{}, ErrForbidden
@@ -54,7 +57,6 @@ func (a *App) CreateLivePreview(p Principal, projectID string) (LivePreview, err
 	token := NewToken()
 	lp := LivePreview{
 		ID: NewID("lvp_"), ProjectID: projectID, Token: token, TokenHash: HashToken(token),
-		ExpiresAt: FormatTime(timeNow().Add(a.Cfg.TempURLTTL)),
 		CreatedBy: p.DisplayName, Label: "Live preview", CreatedAt: db.Now(),
 	}
 	_, err := a.DB.Exec(`INSERT INTO live_previews(id,project_id,token_hash,expires_at,revoked_at,created_by,label,created_at)
@@ -64,6 +66,113 @@ func (a *App) CreateLivePreview(p Principal, projectID string) (LivePreview, err
 		return LivePreview{}, err
 	}
 	return lp, nil
+}
+
+// MintLiveAccessGrant authorizes a principal for a live preview and creates a
+// single-use, 24-hour grant for the share-origin handoff.
+func (a *App) MintLiveAccessGrant(p Principal, liveToken string) (string, LivePreview, error) {
+	lp, err := a.ResolveLivePreview(liveToken)
+	if err != nil {
+		return "", LivePreview{}, err
+	}
+	if _, err := a.GetProject(p, lp.ProjectID); err != nil {
+		return "", LivePreview{}, err
+	}
+	if !p.Has("files:read") {
+		return "", LivePreview{}, ErrForbidden
+	}
+	grantToken := NewToken()
+	_, err = a.DB.Exec(`INSERT INTO live_access_grants(id,live_preview_id,token_hash,user_id,expires_at,consumed_at,created_at)
+		VALUES(?,?,?,?,?,'',?)`,
+		NewID("lag_"), lp.ID, HashToken(grantToken), p.UserID,
+		FormatTime(timeNow().Add(24*time.Hour)), db.Now())
+	if err != nil {
+		return "", LivePreview{}, err
+	}
+	return grantToken, lp, nil
+}
+
+// ConsumeLiveAccessGrant burns a single-use handoff grant and rotates it into
+// a consumed session grant for the live preview it was minted for.
+func (a *App) ConsumeLiveAccessGrant(grantToken, liveToken, expectedWorkspaceID string) (string, LivePreview, error) {
+	lp, err := a.ResolveLivePreview(liveToken)
+	if err != nil {
+		return "", LivePreview{}, ErrNotFound
+	}
+	if a.LivePreviewWorkspaceID(lp) != expectedWorkspaceID {
+		return "", LivePreview{}, ErrForbidden
+	}
+	var id, userID, expiresAt, consumedAt string
+	err = a.DB.QueryRow(`SELECT live_preview_id,user_id,expires_at,consumed_at FROM live_access_grants WHERE token_hash=?`,
+		HashToken(grantToken)).Scan(&id, &userID, &expiresAt, &consumedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", LivePreview{}, ErrForbidden
+	}
+	if err != nil {
+		return "", LivePreview{}, err
+	}
+	if id != lp.ID || consumedAt != "" {
+		return "", LivePreview{}, ErrForbidden
+	}
+	exp, parseErr := db.ParseTime(expiresAt)
+	if parseErr != nil || !timeNow().Before(exp) {
+		return "", LivePreview{}, ErrForbidden
+	}
+	now := db.Now()
+	result, err := a.DB.Exec(`UPDATE live_access_grants SET consumed_at=?,expires_at=? WHERE token_hash=? AND live_preview_id=? AND consumed_at='' AND expires_at>?`,
+		now, now, HashToken(grantToken), lp.ID, now)
+	if err != nil {
+		return "", LivePreview{}, err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return "", LivePreview{}, err
+	}
+	if updated != 1 {
+		return "", LivePreview{}, ErrForbidden
+	}
+	sessionToken := NewToken()
+	_, err = a.DB.Exec(`INSERT INTO live_access_grants(id,live_preview_id,token_hash,user_id,expires_at,consumed_at,created_at)
+		VALUES(?,?,?,?,?,?,?)`,
+		NewID("lag_"), lp.ID, HashToken(sessionToken), userID,
+		FormatTime(timeNow().Add(24*time.Hour)), now, db.Now())
+	if err != nil {
+		return "", LivePreview{}, err
+	}
+	return sessionToken, lp, nil
+}
+
+// ValidateLiveAccessGrant checks a rotated, consumed session grant on the share
+// origin and returns its expiry.
+func (a *App) ValidateLiveAccessGrant(grantToken, liveToken string) (time.Time, error) {
+	lp, err := a.ResolveLivePreview(liveToken)
+	if err != nil {
+		return time.Time{}, ErrNotFound
+	}
+	var id, expiresAt, consumedAt string
+	err = a.DB.QueryRow(`SELECT live_preview_id,expires_at,consumed_at FROM live_access_grants WHERE token_hash=?`,
+		HashToken(grantToken)).Scan(&id, &expiresAt, &consumedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrForbidden
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	if id != lp.ID || consumedAt == "" {
+		return time.Time{}, ErrForbidden
+	}
+	exp, parseErr := db.ParseTime(expiresAt)
+	if parseErr != nil || !timeNow().Before(exp) {
+		return time.Time{}, ErrForbidden
+	}
+	return exp, nil
+}
+
+// LivePreviewWorkspaceID returns the workspace containing a live preview's project.
+func (a *App) LivePreviewWorkspaceID(lp LivePreview) string {
+	var workspaceID string
+	_ = a.DB.QueryRow(`SELECT workspace_id FROM projects WHERE id=?`, lp.ProjectID).Scan(&workspaceID)
+	return workspaceID
 }
 
 // ResolveLivePreview validates a plaintext live-preview token.
@@ -131,16 +240,22 @@ func (a *App) LivePreviewManifest(lp LivePreview) (Manifest, Project, int64, err
 
 // LivePreviewURL returns the absolute share-origin viewer URL for a live preview.
 func (a *App) LivePreviewURL(lp LivePreview) string {
-	var host sql.NullString
-	_ = a.DB.QueryRow(`SELECT w.share_host FROM projects pr JOIN workspaces w ON w.id=pr.workspace_id WHERE pr.id=?`, lp.ProjectID).Scan(&host)
-	if host.String == "" {
+	host := a.ShareHostForLivePreview(lp)
+	if host == "" {
 		return ""
 	}
 	scheme := "https"
 	if a.Cfg.Dev {
 		scheme = "http"
 	}
-	return scheme + "://" + host.String + "/live/" + lp.Token + "/"
+	return scheme + "://" + host + "/live/" + lp.Token + "/"
+}
+
+// ShareHostForLivePreview returns the configured share host for a live preview's project.
+func (a *App) ShareHostForLivePreview(lp LivePreview) string {
+	var host sql.NullString
+	_ = a.DB.QueryRow(`SELECT w.share_host FROM projects pr JOIN workspaces w ON w.id=pr.workspace_id WHERE pr.id=?`, lp.ProjectID).Scan(&host)
+	return host.String
 }
 
 // Revision returns the current working revision of a project for SSE streams.

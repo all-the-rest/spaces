@@ -7,6 +7,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -19,11 +20,58 @@ const (
 	sseMaxStream = 30 * time.Minute
 )
 
+type liveGrantExpiryContextKey struct{}
+
+func liveStreamDeadline(now, livePreviewExpiry, grantExpiry time.Time) time.Time {
+	deadline := now.Add(sseMaxStream)
+	if !livePreviewExpiry.IsZero() && livePreviewExpiry.Before(deadline) {
+		deadline = livePreviewExpiry
+	}
+	if !grantExpiry.IsZero() && grantExpiry.Before(deadline) {
+		deadline = grantExpiry
+	}
+	return deadline
+}
+
 // liveHandler dispatches live-preview and reload-helper endpoints before generic
 // delivery, only on the origin that owns them. It reports whether it handled r.
 func (s *Server) liveHandler(w http.ResponseWriter, r *http.Request, ws config.WorkspaceConfig, kind string) bool {
 	switch {
 	case kind == "share" && strings.HasPrefix(r.URL.Path, "/live/"):
+		parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/live/"), "/", 2)
+		token := parts[0]
+		if len(token) == 64 {
+			lp, err := s.App.ResolveLivePreview(token)
+			if err != nil {
+				http.NotFound(w, r)
+				return true
+			}
+			if ws.ID != s.App.LivePreviewWorkspaceID(lp) {
+				http.NotFound(w, r)
+				return true
+			}
+			cookie, cookieErr := r.Cookie("spaces_live_" + token[:16])
+			var grantExpiry time.Time
+			var grantErr error
+			if cookieErr != nil {
+				grantErr = cookieErr
+			} else {
+				grantExpiry, grantErr = s.App.ValidateLiveAccessGrant(cookie.Value, token)
+			}
+			if grantErr != nil {
+				if len(s.App.Cfg.AdminHosts) == 0 || s.App.Cfg.AdminHosts[0] == "" {
+					http.NotFound(w, r)
+					return true
+				}
+				scheme := "https"
+				if s.App.Cfg.Dev {
+					scheme = "http"
+				}
+				http.Redirect(w, r, scheme+"://"+s.App.Cfg.AdminHosts[0]+"/auth/live-handoff?token="+url.QueryEscape(token), http.StatusFound)
+				return true
+			}
+			r = r.WithContext(context.WithValue(r.Context(), liveGrantExpiryContextKey{}, grantExpiry))
+		}
 		s.livePreviewHandler(w, r)
 		return true
 	case kind == "publish" && strings.HasPrefix(r.URL.Path, "/__spaces/"):
@@ -31,6 +79,54 @@ func (s *Server) liveHandler(w http.ResponseWriter, r *http.Request, ws config.W
 		return true
 	}
 	return false
+}
+
+func (s *Server) liveAuthExchange(w http.ResponseWriter, r *http.Request, ws config.WorkspaceConfig) {
+	token := strings.Trim(strings.TrimPrefix(r.URL.Path, "/live-auth/"), "/")
+	if strings.Contains(token, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	grant := r.URL.Query().Get("h")
+	sessionToken, _, err := s.App.ConsumeLiveAccessGrant(grant, token, ws.ID)
+	if err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: "spaces_live_" + token[:16], Value: sessionToken, Path: "/live/" + token + "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.secureCookies(r), MaxAge: 86400,
+	})
+	http.Redirect(w, r, "/live/"+token+"/", http.StatusSeeOther)
+}
+
+func (s *Server) liveHandoff(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	p, err := s.Authenticate(r)
+	if err != nil {
+		next := "/auth/live-handoff?token=" + token
+		http.Redirect(w, r, "/auth/oidc/redirect?next="+url.QueryEscape(next), http.StatusFound)
+		return
+	}
+	if len(token) != 64 {
+		http.NotFound(w, r)
+		return
+	}
+	grant, lp, err := s.App.MintLiveAccessGrant(p, token)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	shareHost := s.App.ShareHostForLivePreview(lp)
+	if shareHost == "" {
+		http.Error(w, "share host unavailable", http.StatusInternalServerError)
+		return
+	}
+	scheme := "https"
+	if s.App.Cfg.Dev {
+		scheme = "http"
+	}
+	http.Redirect(w, r, scheme+"://"+shareHost+"/live-auth/"+token+"?h="+url.QueryEscape(grant), http.StatusFound)
 }
 
 func (s *Server) livePreviewHandler(w http.ResponseWriter, r *http.Request) {
@@ -169,16 +265,10 @@ func (s *Server) livePreviewEvents(w http.ResponseWriter, r *http.Request, token
 		return
 	}
 	defer cancel()
-	ctx := r.Context()
-	if exp := core.ParseTime(lp.ExpiresAt); !exp.IsZero() {
-		var cancelDeadline context.CancelFunc
-		ctx, cancelDeadline = context.WithDeadline(ctx, exp)
-		defer cancelDeadline()
-	}
-	// Cap stream lifetime even when SPACES_TEMP_URL_TTL is very large.
-	var cancelMax context.CancelFunc
-	ctx, cancelMax = context.WithTimeout(ctx, sseMaxStream)
-	defer cancelMax()
+	grantExpiry, _ := r.Context().Value(liveGrantExpiryContextKey{}).(time.Time)
+	ctx, cancelDeadline := context.WithDeadline(r.Context(),
+		liveStreamDeadline(time.Now(), core.ParseTime(lp.ExpiresAt), grantExpiry))
+	defer cancelDeadline()
 	_, _, rev, err := s.App.LivePreviewManifest(lp)
 	if err != nil {
 		http.NotFound(w, r)

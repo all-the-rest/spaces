@@ -40,10 +40,16 @@ They must not be able to reach management APIs, MCP or other projects' content.
   `X-Frame-Options: DENY` on `/live/<token>/content/` at the edge**, as that would break
   the live preview while CSP `frame-ancestors 'self'` already enforces the restriction.
   The viewer itself keeps `X-Frame-Options: DENY`, `frame-ancestors 'none'`,
-  `connect-src 'self'` and SSE; admin, API and MCP origins continue to deny all framing.
-  Revocation or expiry of an already-open `/live/<token>/events` stream takes effect on
-  the next revision notification (immediate re-validation, no heartbeat polling delay),
-  sending `event: ended` and closing the stream. Published pages are never rewritten by
+  `connect-src 'self'` and SSE; viewer, content and event requests require a
+  login-minted 24-hour grant, delivered as an HttpOnly cookie to `share.*` through an
+  admin-origin handoff. The handoff grant is single-use and burned in exchange for a
+  rotated cookie credential; both are bound to the preview workspace's share host.
+  OIDC login returns through a validated local path to resume
+  the handoff. Live tokens no longer expire; revocation remains immediate. Admin, API and
+  MCP origins continue to deny all framing. An open SSE stream ends at the earliest of
+  the access-grant expiry, any legacy live-token expiry, or the 30-minute stream cap;
+  revocation is re-checked on revision notification. Old revoked live-preview rows and
+  expired grants are purged by central cleanup. Published pages are never rewritten by
   the server; opt-in reload notifications use the static `/__spaces/reload.js` helper.
 
 ## Consequences
