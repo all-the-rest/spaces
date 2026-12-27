@@ -103,6 +103,29 @@ describe('api client', () => {
     expect((init.headers as Record<string, string>)['X-CSRF-Token']).toBe('csrf-live');
   });
 
+  it('includes allow_indexing in publish body only when defined', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ deployment: { id: 'dep_1' }, snapshot: { id: 'snp_1' } })
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.publish('prj/1', 'demo', true, true);
+    let [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/projects/prj%2F1/publish');
+    expect(JSON.parse(String(init.body))).toEqual({ slug: 'demo', confirm_classification: true, allow_indexing: true });
+
+    await api.publish('prj/1', 'demo', true, false);
+    [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ slug: 'demo', confirm_classification: true, allow_indexing: false });
+
+    await api.publish('prj/1', 'demo', true);
+    [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ slug: 'demo', confirm_classification: true });
+    expect(JSON.parse(String(init.body))).not.toHaveProperty('allow_indexing');
+  });
+
   it('reveals a key URL with POST and returns reveal metadata', async () => {
     setCsrfToken('csrf-reveal');
     const reveal = {

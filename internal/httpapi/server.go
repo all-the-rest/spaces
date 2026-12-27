@@ -57,6 +57,8 @@ func (s *Server) Handler() http.Handler {
 // hostRouter separates management origins from published/share origins.
 func (s *Server) hostRouter(admin http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only successful, explicitly opted-in published files may override this.
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 		setSecurityHeaders(w, "admin", nil)
 		host := r.Host
 		if s.App.Cfg.IsAdminHost(host) {

@@ -222,6 +222,11 @@ export const messages: Record<Lang, Record<string, string>> = {
     'publish.issues': '{count} Validierungshinweis(e)',
     'publish.publicSlug': 'Öffentlicher Slug',
     'publish.confirmClassification': 'Klassifizierung für externe Veröffentlichung bestätigen',
+    'publish.allowIndexing': 'Suchmaschinen-Indexierung für diesen Link erlauben',
+    'publish.allowIndexingHint':
+      'Neue Links sind standardmäßig auf noindex gesetzt. Aktive Links behalten ihre Einstellung.',
+    'publish.indexed': 'Indexierung erlaubt',
+    'publish.notIndexed': 'Indexierung nicht erlaubt (noindex)',
     'action.publish': 'Veröffentlichen',
     'action.unpublish': 'Veröffentlichung aufheben',
     'publish.privatePreview': 'Private Vorschau erstellen',
@@ -605,6 +610,11 @@ export const messages: Record<Lang, Record<string, string>> = {
     'publish.issues': '{count} validation warning(s)',
     'publish.publicSlug': 'Public slug',
     'publish.confirmClassification': 'Confirm classification for external publishing',
+    'publish.allowIndexing': 'Allow search engines to index this link',
+    'publish.allowIndexingHint':
+      'New links default to noindex. Active links keep their setting.',
+    'publish.indexed': 'Indexing allowed',
+    'publish.notIndexed': 'Indexing not allowed (noindex)',
     'action.publish': 'Publish',
     'action.unpublish': 'Unpublish',
     'publish.privatePreview': 'Create private preview',

@@ -256,12 +256,55 @@ test('@feature:live-preview create and revoke link', { tag: ['@feature:live-prev
   expect(revokeRequests).toEqual(['POST']);
 });
 
+test('Indexing follows the active slug', { tag: ['@regression', '@feature:indexing'] }, async ({ page }) => {
+  await mockApi(page);
+  await page.route('**/api/v1/projects/prj_1', route =>
+    route.fulfill({ json: { ...projects[0], security_profile: 'interactive' } }));
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/projects/prj_1/deployments', async route => {
+    await pending;
+    await route.fulfill({ json: [
+      { id: '1', slug: 'old', active: false, allow_indexing: true },
+      { id: '2', slug: 'portfolio', active: true, allow_indexing: true },
+      { id: '3', slug: 'other', active: true, allow_indexing: false }
+    ].map(dep => ({ ...dep, created_at: projects[0].created_at })) });
+  });
+  await page.route('**/api/v1/projects/prj_1/publish', route =>
+    route.fulfill({ json: { deployment: { slug: 'portfolio' } } }));
+  await page.goto('/#/projekt/prj_1/veroeffentlichung');
+  const slug = page.locator('#publish-slug');
+  const box = page.getByRole('checkbox', { name: /Suchmaschinen/ });
+  const submit = page.getByRole('button', { name: 'Veröffentlichen', exact: true });
+  await expect(submit).toBeDisabled();
+  await expect(slug).toBeDisabled();
+  release();
+  await expect(slug).toHaveValue('portfolio');
+  await expect(box).toBeChecked();
+  await expect(box).toHaveAccessibleDescription(/noindex/);
+  for (const value of ['other', 'old', 'new', 'another']) {
+    await slug.fill(value);
+    await expect(box).not.toBeChecked();
+    await box.check();
+  }
+  await slug.fill('portfolio');
+  await box.uncheck();
+  await slug.fill('other');
+  await slug.fill('');
+  await expect(box).toBeChecked();
+  await box.uncheck();
+  const request = page.waitForRequest('**/api/v1/projects/prj_1/publish');
+  await submit.click();
+  expect((await request).postDataJSON()).toMatchObject({ slug: 'portfolio', allow_indexing: false });
+});
+
 test('@feature:reload opt-in script hint in Admin UI', { tag: ['@feature:reload'] }, async ({ page }) => {
   await mockApi(page);
   await page.goto('/#/projekt/prj_1/veroeffentlichung');
 
   await expect(page.getByRole('heading', { name: 'Veröffentlichung' })).toBeVisible();
   await expect(page.getByText('Hinweis: Veröffentlichte Seiten können Aktualisierungshinweise aktivieren mit')).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Suchmaschinen/ })).toHaveCount(0);
   await expect(page.locator('code', { hasText: '/__spaces/reload.js' })).toContainText('data-spaces-reload="prompt"');
 });
 

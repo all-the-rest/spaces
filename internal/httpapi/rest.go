@@ -21,6 +21,63 @@ type routeDef struct {
 
 var registeredRoutes []routeDef
 
+type publishInput struct {
+	Slug                  string
+	ConfirmClassification bool
+	AllowIndexing         *bool
+}
+
+// Only a zero-byte body is equivalent to {}. Validate the entire object before
+// publishing: null, duplicate or misspelled options must not imply inheritance.
+func readPublishInput(r *http.Request) (publishInput, error) {
+	defer r.Body.Close()
+	body := &io.LimitedReader{R: r.Body, N: (16 << 20) + 1}
+	dec := json.NewDecoder(body)
+	var in publishInput
+	start, err := dec.Token()
+	if err == io.EOF && body.N == (16<<20)+1 {
+		return in, nil
+	}
+	if err != nil || start != json.Delim('{') {
+		return publishInput{}, core.ErrInvalid
+	}
+	seen := make(map[string]bool)
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || seen[name] {
+			return publishInput{}, core.ErrInvalid
+		}
+		seen[name] = true
+		value, err := dec.Token()
+		if err != nil {
+			return publishInput{}, core.ErrInvalid
+		}
+		switch name {
+		case "slug":
+			in.Slug, ok = value.(string)
+		case "confirm_classification":
+			in.ConfirmClassification, ok = value.(bool)
+		case "allow_indexing":
+			var allowed bool
+			allowed, ok = value.(bool)
+			in.AllowIndexing = &allowed
+		default:
+			return publishInput{}, core.ErrInvalid
+		}
+		if !ok {
+			return publishInput{}, core.ErrInvalid
+		}
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') {
+		return publishInput{}, core.ErrInvalid
+	}
+	if _, err := dec.Token(); err != io.EOF || body.N == 0 {
+		return publishInput{}, core.ErrInvalid
+	}
+	return in, nil
+}
+
 func (s *Server) restHandler() http.Handler {
 	m := http.NewServeMux()
 	get := func(pat string, h handlerFunc) {
@@ -343,12 +400,12 @@ func (s *Server) restHandler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"valid": len(issues) == 0, "issues": issues})
 	})
 	mut("POST", "/projects/{id}/publish", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
-		var in struct {
-			Slug                  string `json:"slug"`
-			ConfirmClassification bool   `json:"confirm_classification"`
+		in, err := readPublishInput(r)
+		if err != nil {
+			writeErr(w, err)
+			return
 		}
-		_ = readJSON(r, &in)
-		dep, snap, err := s.App.PublishProject(p, r.PathValue("id"), in.Slug, in.ConfirmClassification)
+		dep, snap, err := s.App.PublishProjectWithOptions(p, r.PathValue("id"), in.Slug, in.ConfirmClassification, in.AllowIndexing)
 		if err != nil {
 			writeErr(w, err)
 			return

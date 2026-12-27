@@ -110,6 +110,7 @@ pub struct Deployment {
     @std.Json(default) pub slug: str
     @std.Json(rename: "publish_url", default) pub publish_url: str
     @std.Json(default) pub active: bool
+    @std.Json(rename: "allow_indexing", default) pub allow_indexing: bool
     @std.Json(rename: "created_at", default) pub created_at: str
 }
 
@@ -185,6 +186,7 @@ pub struct CompleteUploadInput {
 pub struct PublishInput {
     pub slug: str
     @std.Json(rename: "confirm_classification") pub confirm_classification: bool
+    @std.Json(rename: "allow_indexing", omit_empty) pub allow_indexing: Option<bool>
 }
 
 @derive(std.Json)
