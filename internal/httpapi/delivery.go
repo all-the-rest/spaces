@@ -84,8 +84,9 @@ func (s *Server) deliveryHandler(w http.ResponseWriter, r *http.Request, ws conf
 	}
 	setSecurityHeaders(w, profile, frameAncestors)
 	if protected {
-		// Share origin never executes uploaded scripts, preventing cross-share access.
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		// Shares use the confidential profile CSP (same-origin scripts/styles,
+		// like publish) but always stay uncacheable and unindexable. Framing
+		// remains denied via frame-ancestors 'none' from setSecurityHeaders.
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else {
 		w.Header().Set("Cache-Control", cacheControl)

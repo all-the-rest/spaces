@@ -408,6 +408,15 @@ func TestPublishFrameAncestorsAllowlist(t *testing.T) {
 	if shareResp.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(shareResp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("share framing must be denied: %v", shareResp.Header)
 	}
+	// Shares run the confidential profile like publish: same-origin scripts and
+	// styles load, but the content stays private and unindexable.
+	shareCSP := shareResp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(shareCSP, "script-src 'self';") || !strings.Contains(shareCSP, "style-src 'self' 'unsafe-inline'") || strings.Contains(shareCSP, "script-src 'none'") {
+		t.Fatalf("share CSP must allow same-origin scripts/styles: %q", shareCSP)
+	}
+	if !strings.Contains(shareResp.Header.Get("Cache-Control"), "no-store") || !strings.Contains(shareResp.Header.Get("X-Robots-Tag"), "noindex") {
+		t.Fatalf("share must stay no-store/noindex: %v", shareResp.Header)
+	}
 
 	// Admin origin keeps DENY via hostRouter.
 	adminResp, _ := doReq(t, "GET", ts.URL+"/readyz", adminHost, "", nil)
