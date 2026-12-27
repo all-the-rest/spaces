@@ -27,11 +27,16 @@ They must not be able to reach management APIs, MCP or other projects' content.
 - No server-side execution of uploaded files; only safe static MIME types are delivered.
 - Single controlled same-origin framing exception: on `share.*`, the Spaces-generated
   trusted live-preview viewer at `/live/<token>/` embeds `/live/<token>/content/` with the
-  exact sandbox `sandbox="allow-same-origin"` — deliberately without `allow-scripts`,
+  exact sandbox `sandbox="allow-same-origin allow-scripts"` — deliberately without
   `allow-forms` or `allow-top-navigation`. Only the content response omits
-  `X-Frame-Options` and sets `frame-ancestors 'self'` (plus `script-src 'none'`,
+  `X-Frame-Options` and sets `frame-ancestors 'self'` (plus `script-src 'self'`,
   `form-action 'none'` and `private, no-store`), so cross-origin framing remains blocked
-  and untrusted project JS cannot execute. **Operators must not re-add a global
+  while the preview runs same-origin scripts like publish and share (owner-accepted:
+  same-origin framed JS can access the viewer page; the live token is already in the
+  frame URL). The content CSP also carries `sandbox allow-scripts allow-same-origin`
+  so the restrictions survive iframe-attribute removal. Only `interactive` and
+  `confidential` projects run scripts in preview; `static` and empty/unknown
+  profiles fail closed (`script-src 'none'`, no `allow-scripts`), matching publish. **Operators must not re-add a global
   `X-Frame-Options: DENY` on `/live/<token>/content/` at the edge**, as that would break
   the live preview while CSP `frame-ancestors 'self'` already enforces the restriction.
   The viewer itself keeps `X-Frame-Options: DENY`, `frame-ancestors 'none'`,

@@ -619,6 +619,9 @@ func (s *Server) restHandler() http.Handler {
 			return
 		}
 		defer f.Close()
+		// Stored bytes may be HTML/JS: never execute them on the management
+		// origin when a browser navigates to the one-time link.
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; script-src 'none'")
 		serveStream(w, r, f, core.FileEntry{Path: target.Path, SHA256: target.SHA256, Size: size, MIME: target.MIME}, "private, no-store")
 	})
 	mut("POST", "/transfers/complete", func(w http.ResponseWriter, r *http.Request, p core.Principal) {

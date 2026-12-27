@@ -74,6 +74,12 @@ func (s *Server) livePreviewViewer(w http.ResponseWriter, r *http.Request, token
 	if name == "" {
 		name = html.EscapeString(pr.Slug)
 	}
+	// Only interactive/confidential projects run scripts in preview; static
+	// and empty/unknown profiles fail closed, like on publish.
+	sandbox := "allow-same-origin"
+	if pr.SecurityProfile == "interactive" || pr.SecurityProfile == "confidential" {
+		sandbox = "allow-same-origin allow-scripts"
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -86,7 +92,7 @@ func (s *Server) livePreviewViewer(w http.ResponseWriter, r *http.Request, token
 <style>body{margin:0;font:14px system-ui,sans-serif;background:#18181b;color:#fafafa}header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.5rem .85rem;background:#111114;border-bottom:1px solid #3f3f46}#status{font-weight:600}#status.expired{color:#fca5a5}iframe{display:block;width:100vw;height:calc(100vh - 2.75rem);border:0;background:#fff}</style>
 </head><body data-token="%s" data-revision="%d">
 <header><span id="status">Live · Revision %d</span><span class="muted">%s</span></header>
-<iframe id="p" src="/live/%s/content/" sandbox="allow-same-origin" title="Live-Vorschau"></iframe>
+<iframe id="p" src="/live/%s/content/" sandbox="%s" title="Live-Vorschau"></iframe>
 <script>
 (function(){
   var token=document.body.dataset.token, frame=document.getElementById('p'), status=document.getElementById('status'), last=Number(document.body.dataset.revision);
@@ -98,7 +104,7 @@ func (s *Server) livePreviewViewer(w http.ResponseWriter, r *http.Request, token
   });
   es.onerror=function(){es.close();status.textContent='Vorschau abgelaufen';status.classList.add('expired');};
 })();
-</script></body></html>`, name, t, pr.CurrentRevision, pr.CurrentRevision, name, t)
+</script></body></html>`, name, t, pr.CurrentRevision, pr.CurrentRevision, name, t, sandbox)
 }
 
 // livePreviewContent resolves the current working manifest for every request.
@@ -108,7 +114,7 @@ func (s *Server) livePreviewContent(w http.ResponseWriter, r *http.Request, toke
 		http.NotFound(w, r)
 		return
 	}
-	manifest, _, _, err := s.App.LivePreviewManifest(lp)
+	manifest, pr, _, err := s.App.LivePreviewManifest(lp)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -127,13 +133,24 @@ func (s *Server) livePreviewContent(w http.ResponseWriter, r *http.Request, toke
 		return
 	}
 	defer f.Close()
-	// Controlled framing exception: only the same-origin trusted viewer may frame
-	// this content; uploaded JS stays blocked by script-src 'none'.
+	// Controlled framing exception: only the same-origin trusted viewer may
+	// frame this content. Scripts follow the project profile like on
+	// publish/share; the CSP sandbox keeps its restrictions even if framed
+	// same-origin code strips the iframe sandbox attribute and reloads.
+	// Fail closed like publish: only interactive/confidential run scripts;
+	// static and empty/unknown profiles stay script-less.
+	csp := "default-src 'self'; script-src 'none'; sandbox; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+	switch pr.SecurityProfile {
+	case "confidential":
+		csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; sandbox allow-scripts allow-same-origin; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+	case "interactive":
+		csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; sandbox allow-scripts allow-same-origin; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+	}
 	w.Header().Del("X-Frame-Options")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'")
+	w.Header().Set("Content-Security-Policy", csp)
 	serveStream(w, r, f, entry, "private, no-store")
 }
 

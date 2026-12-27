@@ -162,10 +162,13 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 			t.Fatalf("viewer CSP missing %q: %s", part, csp)
 		}
 	}
-	if !strings.Contains(body, `<iframe id="p" src="/live/`+tok+`/content/" sandbox="allow-same-origin"`) ||
+	if !strings.Contains(body, `<iframe id="p" src="/live/`+tok+`/content/" sandbox="allow-same-origin allow-scripts"`) ||
 		!strings.Contains(body, "EventSource('/live/'+token+'/events')") ||
 		!strings.Contains(body, "Live · Revision") || !strings.Contains(body, "Vorschau abgelaufen") {
 		t.Fatalf("viewer HTML unexpected: %s", body)
+	}
+	if strings.Contains(body, "allow-forms") || strings.Contains(body, "allow-top-navigation") {
+		t.Fatalf("viewer sandbox must not allow forms/top-navigation: %s", body)
 	}
 
 	// Content headers, framing exception and current working manifest.
@@ -180,7 +183,7 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 		t.Fatalf("content security headers: %v", ch)
 	}
 	ccsp := ch.Get("Content-Security-Policy")
-	for _, part := range []string{"default-src 'self'", "script-src 'none'", "frame-ancestors 'self'", "form-action 'none'"} {
+	for _, part := range []string{"default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "sandbox allow-scripts allow-same-origin", "frame-ancestors 'self'", "form-action 'none'"} {
 		if !strings.Contains(ccsp, part) {
 			t.Fatalf("content CSP missing %q: %s", part, ccsp)
 		}
@@ -189,6 +192,51 @@ func TestLivePreviewDeliveryHeadersSSEAndPersistence(t *testing.T) {
 	body = readBody(t, resp)
 	if resp.StatusCode != 200 || body != "body{}" {
 		t.Fatalf("content subpath: %d %q", resp.StatusCode, body)
+	}
+
+	// Static-profile projects stay script-less in preview, like on publish.
+	resp = hostReq(t, "POST", ts.URL+"/api/v1/projects", adminHost, key, map[string]any{
+		"workspace_id": "all-the-rest", "slug": "live-static", "title": "Live Static", "classification": "GREEN", "profile": "static",
+	})
+	body = readBody(t, resp)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create static project: %d %s", resp.StatusCode, body)
+	}
+	var pr2 core.Project
+	_ = json.Unmarshal([]byte(body), &pr2)
+	resp = hostReq(t, "PUT", ts.URL+"/api/v1/projects/"+pr2.ID+"/files", adminHost, key, map[string]any{
+		"mode": "patch", "files": []any{
+			map[string]any{"path": "index.html", "content": b64([]byte("<h1>Static</h1>")), "mime": "text/html"},
+			map[string]any{"path": "app.js", "content": b64([]byte("void 0")), "mime": "text/javascript"},
+		},
+	})
+	body = readBody(t, resp)
+	if resp.StatusCode != 200 {
+		t.Fatalf("write static files: %d %s", resp.StatusCode, body)
+	}
+	resp = hostReq(t, "POST", ts.URL+"/api/v1/projects/"+pr2.ID+"/live-preview", adminHost, key, nil)
+	body = readBody(t, resp)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create static live preview: %d %s", resp.StatusCode, body)
+	}
+	var created2 struct {
+		core.LivePreview
+		URL string `json:"url"`
+	}
+	_ = json.Unmarshal([]byte(body), &created2)
+	resp = hostReq(t, "GET", ts.URL+"/live/"+created2.Token+"/", shareHost, "", nil)
+	body = readBody(t, resp)
+	if resp.StatusCode != 200 || !strings.Contains(body, `sandbox="allow-same-origin"`) || strings.Contains(body, "allow-scripts") {
+		t.Fatalf("static viewer must omit allow-scripts: %d %s", resp.StatusCode, body)
+	}
+	resp = hostReq(t, "GET", ts.URL+"/live/"+created2.Token+"/content/", shareHost, "", nil)
+	body = readBody(t, resp)
+	if resp.StatusCode != 200 || body != "<h1>Static</h1>" {
+		t.Fatalf("static live content: %d %q", resp.StatusCode, body)
+	}
+	scsp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(scsp, "script-src 'none'") || !strings.Contains(scsp, "sandbox;") || strings.Contains(scsp, "allow-scripts") {
+		t.Fatalf("static content CSP must deny scripts: %q", scsp)
 	}
 
 	// Invalid / expired tokens return 404.

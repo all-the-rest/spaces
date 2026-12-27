@@ -168,6 +168,9 @@ func TestRESTWorkflowDeliveryAndRanges(t *testing.T) {
 	if resp.StatusCode != 200 || string(b) != "0123456789" {
 		t.Fatalf("download: %d %q", resp.StatusCode, b)
 	}
+	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox") || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "script-src 'none'") {
+		t.Fatalf("temp download must stay sandboxed on admin origin: %v", resp.Header)
+	}
 	resp, _ = doReq(t, "GET", ts.URL+dlPath, adminHost, "", nil)
 	if resp.StatusCode != 403 {
 		t.Fatalf("single-use URL reused: %d", resp.StatusCode)
