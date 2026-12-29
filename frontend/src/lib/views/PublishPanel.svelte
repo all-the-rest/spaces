@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../api';
+  import { previousDeployment } from '../deployment-history';
   import { errorMessage, formatDate } from '../format';
   import { i18n } from '../i18n.svelte';
   import type { Deployment, LivePreview, Notify, PreviewShare, ValidationResult } from '../types';
@@ -126,7 +127,9 @@
   }
 
   async function rollback(dep: Deployment) {
-    if (!confirm(t('confirm.rollback', { slug: dep.slug, date: formatDate(dep.created_at) }))) return;
+    const target = previousDeployment(deployments, dep);
+    if (!target || busy) return;
+    if (!confirm(t('confirm.rollback', { slug: dep.slug, date: formatDate(target.created_at), snapshot: target.snapshot_id }))) return;
     busy = true;
     try {
       await api.rollback(dep.id);
@@ -227,9 +230,11 @@
                 <div class="meta"><a href={dep.publish_url} target="_blank" rel="noopener noreferrer">{dep.publish_url} ↗</a></div>
               {/if}
             </div>
-            <button type="button" class="btn btn-sm" disabled={busy} onclick={() => rollback(dep)}>
-              {t('action.rollback')}
-            </button>
+            {#if previousDeployment(deployments, dep)}
+              <button type="button" class="btn btn-sm" disabled={busy} onclick={() => rollback(dep)}>
+                {t('action.rollback')}
+              </button>
+            {/if}
           </div>
         {/each}
       </div>

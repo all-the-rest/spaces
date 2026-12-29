@@ -240,12 +240,12 @@ export const messages: Record<Lang, Record<string, string>> = {
     'publish.snapshotPrefix': 'Snapshot ',
     'publish.deployments': 'Deployments',
     'publish.noDeployments': 'Noch keine Deployments.',
-    'action.rollback': 'Rollback',
+    'action.rollback': 'Zum Vorgänger zurückrollen',
     'notify.published': 'Veröffentlicht: {url}',
     'confirm.unpublish': 'Alle aktiven Veröffentlichungen dieses Projekts deaktivieren?',
     'notify.unpublished': '{count} Veröffentlichung(en) deaktiviert.',
     'notify.previewCreatedPrivate': 'Privater Vorschau-Link erstellt.',
-    'confirm.rollback': 'Auf Deployment „{slug}“ ({date}) zurückrollen?',
+    'confirm.rollback': 'Aktives Deployment „{slug}“ auf den Vorgänger ({date}, Snapshot {snapshot}) zurückrollen?',
     'notify.rollbackDone': 'Rollback durchgeführt.',
 
     // SharesPanel
@@ -628,12 +628,12 @@ export const messages: Record<Lang, Record<string, string>> = {
     'publish.snapshotPrefix': 'Snapshot ',
     'publish.deployments': 'Deployments',
     'publish.noDeployments': 'No deployments yet.',
-    'action.rollback': 'Rollback',
+    'action.rollback': 'Roll back to previous',
     'notify.published': 'Published: {url}',
     'confirm.unpublish': 'Disable all active publications of this project?',
     'notify.unpublished': '{count} publication(s) disabled.',
     'notify.previewCreatedPrivate': 'Private preview link created.',
-    'confirm.rollback': 'Roll back to deployment "{slug}" ({date})?',
+    'confirm.rollback': 'Roll back active deployment "{slug}" to its predecessor ({date}, snapshot {snapshot})?',
     'notify.rollbackDone': 'Rollback completed.',
 
     // SharesPanel
