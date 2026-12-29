@@ -298,6 +298,41 @@ test('Indexing follows the active slug', { tag: ['@regression', '@feature:indexi
   expect((await request).postDataJSON()).toMatchObject({ slug: 'portfolio', allow_indexing: false });
 });
 
+test('Rollback confirms the actual predecessor and stops at the oldest version', { tag: ['@regression', '@feature:rollback'] }, async ({ page }) => {
+  await mockApi(page);
+  let entries = ['C', 'B', 'A'].map(id => ({
+    id, project_id: 'prj_1', snapshot_id: `snap_${id}`, slug: 'portfolio',
+    publish_url: '', active: id === 'C', allow_indexing: false,
+    created_at: '2026-12-29T12:00:00.000000000Z'
+  }));
+  await page.route('**/api/v1/projects/prj_1/deployments', route => route.fulfill({ json: entries }));
+  await page.route('**/api/v1/deployments/*/rollback', route => {
+    const source = new URL(route.request().url()).pathname.split('/').at(-2);
+    const index = entries.findIndex(entry => entry.id === source);
+    if (index < 0 || !entries[index].active || !entries[index + 1]) {
+      return route.fulfill({ status: 409, json: { error: 'invalid rollback' } });
+    }
+    const target = entries[index + 1].id;
+    entries = entries.map(entry => ({ ...entry, active: entry.id === target }));
+    return route.fulfill({ json: entries[index + 1] });
+  });
+  await page.goto('/#/projekt/prj_1/veroeffentlichung');
+  const rollback = page.getByRole('button', { name: 'Zum Vorgänger zurückrollen' });
+  for (const [source, target] of [['C', 'B'], ['B', 'A']]) {
+    await expect(rollback).toHaveCount(1);
+    const request = page.waitForRequest(`**/api/v1/deployments/${source}/rollback`);
+    const pendingDialog = page.waitForEvent('dialog');
+    const click = rollback.click();
+    const dialog = await pendingDialog;
+    expect(dialog.message()).toContain(`snap_${target}`);
+    await dialog.accept();
+    await click;
+    expect((await request).method()).toBe('POST');
+    await expect(page.locator('.list-item').filter({ hasText: `snap_${target}` }).getByText('Aktiv', { exact: true })).toBeVisible();
+  }
+  await expect(rollback).toHaveCount(0);
+});
+
 test('@feature:reload opt-in script hint in Admin UI', { tag: ['@feature:reload'] }, async ({ page }) => {
   await mockApi(page);
   await page.goto('/#/projekt/prj_1/veroeffentlichung');

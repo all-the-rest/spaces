@@ -37,7 +37,7 @@ retention decisions, processor agreements and risk assessment.
   search-engine indexing is opt-in per deployment at publish time via UI, REST/MCP
   (`allow_indexing`) or CLI (`--allow-indexing true|false`). Omission inherits only from the active deployment of the same
   project and slug. New links and links published after unpublishing default to noindex.
-  Rollback restores the selected deployment's stored preference. Under a confidential
+  Rollback reactivates the preceding deployment of the same slug, restoring that predecessor's stored preference. The admin UI offers this action on the active deployment only when a predecessor exists and confirms its snapshot. Under a confidential
   profile, publishing or rolling back clears that preference on the activated deployment.
   Public caches must revalidate; a policy change changes the ETag even for identical bytes.
   Confidential profiles and all share/live-preview links always remain noindex, and no

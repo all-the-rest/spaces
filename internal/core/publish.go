@@ -299,7 +299,7 @@ func (a *App) ListDeployments(p Principal, projectID string) ([]Deployment, erro
 	if _, err := a.GetProject(p, projectID); err != nil {
 		return nil, err
 	}
-	rows, err := a.DB.Query(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at,allow_indexing FROM deployments WHERE project_id=? ORDER BY created_at DESC`, projectID)
+	rows, err := a.DB.Query(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at,allow_indexing FROM deployments WHERE project_id=? ORDER BY created_at DESC, rowid DESC`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -328,8 +328,10 @@ func (a *App) RollbackDeployment(p Principal, deploymentID string) (Deployment, 
 		return Deployment{}, err
 	}
 	prev, err := scanDeployment(a.DB.QueryRow(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at,allow_indexing
-		FROM deployments WHERE project_id=? AND slug=? AND id!=? AND created_at<=? ORDER BY created_at DESC LIMIT 1`,
-		cur.ProjectID, cur.Slug, cur.ID, cur.CreatedAt))
+		FROM deployments WHERE project_id=? AND slug=? AND
+		(created_at<? OR (created_at=? AND rowid < (SELECT rowid FROM deployments WHERE id=?)))
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+		cur.ProjectID, cur.Slug, cur.CreatedAt, cur.CreatedAt, cur.ID))
 	if err != nil {
 		return Deployment{}, fmt.Errorf("%w: no previous deployment to roll back to", ErrNotFound)
 	}
