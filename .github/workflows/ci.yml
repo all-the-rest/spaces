@@ -43,6 +43,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Ratchet checks actual commit messages and parent counts. A shallow
+          # synthetic PR merge looks like a one-parent unverified commit.
+          fetch-depth: 0
       # Pinned to the v0.8.1 release commit (full SHA); the action installs the
       # pinned binary and verifies its checksum against the release checksums.
       - uses: all-the-rest/ratchet-cli@bd9fd98a3fe97bbed64b89db54e6171364fa8005 # v0.8.1
@@ -73,6 +77,8 @@ jobs:
         run: go test ./internal/parity -run TestMCPParity -v
       - name: Env patch script check
         run: bash scripts/patch-env.test.sh
+      - name: Restore staging regression
+        run: bash scripts/restore.test.sh
 
   frontend:
     name: Frontend check/test/build
