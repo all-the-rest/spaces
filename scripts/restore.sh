@@ -62,23 +62,33 @@ integrity="$(sqlite3 "$BACKUP/spaces.db" 'PRAGMA integrity_check;' || true)"
 sqlite3 "$BACKUP/spaces.db" 'SELECT count(*) FROM schema_migrations;' >/dev/null \
   || die "backup schema_migrations table missing"
 
-# --- Check the target --------------------------------------------------------
-if [ -e "$TARGET" ]; then
-  [ -d "$TARGET" ] || die "target exists and is not a directory: $TARGET"
-  if [ -n "$(ls -A "$TARGET")" ]; then
-    if [ "$FORCE" != "true" ]; then
+# --- Check the destination without changing it -------------------------------
+# Stage beside (not inside) the target, even when supplied with a trailing slash.
+while [[ "$TARGET" == */ && "$TARGET" != "/" ]]; do TARGET="${TARGET%/}"; done
+[ -n "$TARGET" ] && [ "$TARGET" != "/" ] || die "refusing to restore into the filesystem root"
+check_target() {
+  if [ -e "$TARGET" ]; then
+    [ -d "$TARGET" ] || die "target exists and is not a directory: $TARGET"
+    if [ -n "$(ls -A "$TARGET")" ] && [ "$FORCE" != "true" ]; then
       die "target is non-empty ($TARGET); stop Spaces and pass --force"
     fi
-    STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-    SAVED="${TARGET%.pre-restore.*}.pre-restore.${STAMP}"
-    mv -- "$TARGET" "$SAVED"
-    echo "moved previous target to: $SAVED"
   fi
-fi
+}
+check_target
 
 STAGE="$(mktemp -d "${TARGET}.restore.XXXXXX")" || die "cannot create staging dir"
-cleanup() { rm -rf -- "$STAGE"; }
+SAVED=""
+cleanup() {
+  # If promotion failed after moving the previous directory, restore it.
+  # Never overwrite a destination that appeared concurrently.
+  if [ -n "$SAVED" ] && [ -e "$SAVED" ] && [ ! -e "$TARGET" ]; then
+    mv -T -- "$SAVED" "$TARGET" || echo "restore: automatic rollback failed; previous data remains at $SAVED" >&2
+  fi
+  [ ! -d "$STAGE" ] || rm -rf -- "$STAGE"
+}
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 tar -xzf "$BACKUP/blobs.tar.gz" -C "$STAGE" || die "extraction failed"
 [ -d "$STAGE/blobs" ] || die "archive does not contain blobs/"
@@ -95,17 +105,25 @@ grep ' spaces\.db$' "$BACKUP/manifest.sha256" | (cd "$STAGE" && sha256sum -c --s
 restored_integrity="$(sqlite3 "$STAGE/spaces.db" 'PRAGMA integrity_check;' || true)"
 [ "$restored_integrity" = "ok" ] || die "restored SQLite integrity check failed"
 
-[ -d "$TARGET" ] || mkdir -p "$TARGET"
-shopt -s dotglob nullglob
-mv -- "$STAGE"/* "$TARGET"/
-shopt -u dotglob nullglob
-trap - EXIT
-
-# Match the container's non-root uid/gid when running as root.
+# Apply permissions before changing the configured data path.
 if [ "$(id -u)" -eq 0 ]; then
-  chown -R 65532:65532 "$TARGET"
+  chown -R 65532:65532 "$STAGE"
 fi
-chmod 0700 "$TARGET"
+chmod 0700 "$STAGE"
+
+# Only now can the live destination be changed. The staged directory is a
+# sibling on the same filesystem; promote it in one rename instead of moving
+# individual files into a partially restored destination.
+check_target
+if [ -d "$TARGET" ] && [ -n "$(ls -A "$TARGET")" ]; then
+  STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+  SAVED="${TARGET%.pre-restore.*}.pre-restore.${STAMP}"
+  [ ! -e "$SAVED" ] || die "previous restore backup already exists: $SAVED"
+  mv -T -- "$TARGET" "$SAVED" || die "cannot save previous target"
+  echo "moved previous target to: $SAVED"
+fi
+mv -T -- "$STAGE" "$TARGET" || die "cannot promote staged restore"
+trap - EXIT TERM INT
 
 echo "restore ok: $BACKUP -> $TARGET"
 cat "$BACKUP/meta.txt"
