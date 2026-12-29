@@ -85,7 +85,7 @@ curl -fsS https://spaces.all-the.rest/readyz
 
 `restore.sh` verifies checksums, tar integrity, and SQLite integrity **before**
 touching the target; it stages the extracted files and verifies the restored
-database's SHA-256 again before promoting them. When run as root it sets
+database's SHA-256 again and applies ownership/permissions before changing the configured destination. With `--force`, the prior directory is moved aside only after staging succeeds. The staged sibling directory is then renamed into place; if promotion fails before the new path exists, the previous directory is renamed back. When run as root it sets
 `65532:65532` ownership to match the container user.
 
 ## Consistency and recovery notes
