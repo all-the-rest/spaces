@@ -58,6 +58,42 @@ if compgen -G "$TARGET.pre-restore.*" >/dev/null; then
 fi
 echo "PASS: promotion failure rolled back to the existing directory"
 
+# A validly checksummed archive with a symlink to an outside file must be
+# refused before cp/chmod can follow it; the outside file stays untouched.
+OUTSIDE="$TMP/outside"
+mkdir -p "$OUTSIDE/blobdir" "$TMP/linkarchive" "$TMP/linkarchive/blobs"
+printf 'do not touch\n' > "$OUTSIDE/victim"
+ln -s "$OUTSIDE/victim" "$TMP/linkarchive/spaces.db"
+tar -czf "$BACKUP/blobs.tar.gz" -C "$TMP/linkarchive" blobs spaces.db
+checksums
+if bash "$RESTORE" "$BACKUP" --target "$TARGET" --force; then
+  echo "FAIL: restore accepted an archive with a symlinked spaces.db" >&2; exit 1
+fi
+grep -Fxq 'do not touch' "$OUTSIDE/victim"
+grep -Fxq original "$TARGET/marker"
+if compgen -G "$TARGET.pre-restore.*" >/dev/null || compgen -G "$TARGET.restore.*" >/dev/null; then
+  echo "FAIL: symlinked archive touched the destination or left a stage dir" >&2; exit 1
+fi
+echo "PASS: symlinked spaces.db rejected without touching outside file or target"
+
+# A symlinked blobs/ directory would survive promotion and let the server
+# follow a path outside the configured data directory.
+rm -rf "$TMP/linkarchive"
+mkdir "$TMP/linkarchive"
+ln -s "$OUTSIDE/blobdir" "$TMP/linkarchive/blobs"
+tar -czf "$BACKUP/blobs.tar.gz" -C "$TMP/linkarchive" blobs
+checksums
+if bash "$RESTORE" "$BACKUP" --target "$TARGET" --force; then
+  echo "FAIL: restore accepted an archive with a symlinked blobs/" >&2; exit 1
+fi
+grep -Fxq original "$TARGET/marker"
+if compgen -G "$TARGET.pre-restore.*" >/dev/null || compgen -G "$TARGET.restore.*" >/dev/null; then
+  echo "FAIL: symlinked blobs/ touched the destination or left a stage dir" >&2; exit 1
+fi
+echo "PASS: symlinked blobs/ rejected without touching the target"
+
+tar -czf "$BACKUP/blobs.tar.gz" -C "$TMP/archive" blobs
+checksums
 bash "$RESTORE" "$BACKUP" --target "$TARGET" --force
 grep -Fxq fixture "$TARGET/blobs/example"
 test "$(sqlite3 "$TARGET/spaces.db" 'PRAGMA integrity_check;')" = ok

@@ -40,7 +40,7 @@ done
 die() { echo "restore: $*" >&2; exit 1; }
 [ -n "$BACKUP" ] || { usage >&2; exit 2; }
 [ -d "$BACKUP" ] || die "backup dir not found: $BACKUP"
-for cmd in sqlite3 tar sha256sum stat mktemp; do
+for cmd in sqlite3 tar sha256sum stat mktemp find; do
   command -v "$cmd" >/dev/null 2>&1 || die "missing required command: $cmd"
 done
 
@@ -91,6 +91,11 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 
 tar -xzf "$BACKUP/blobs.tar.gz" -C "$STAGE" || die "extraction failed"
+# Only regular files and directories may enter the staged data directory:
+# cp/chmod follow destination symlinks, and a promoted symlink (e.g. blobs)
+# would let the server read or write outside the configured data directory.
+unexpected="$(find "$STAGE" ! -type f ! -type d -print -quit)"
+[ -z "$unexpected" ] || die "archive contains symlinks or special files: $unexpected"
 [ -d "$STAGE/blobs" ] || die "archive does not contain blobs/"
 cp -- "$BACKUP/spaces.db" "$STAGE/spaces.db"
 chmod 0600 "$STAGE/spaces.db"
