@@ -1,5 +1,39 @@
 namespace spaces_blood_cli
 
+test "indexing preserves explicit false and omits inherited preference" {
+    let cases: [(str, str)] = [
+        ("--allow-indexing=true", "\"allow_indexing\":true")
+        ("--allow-indexing=false", "\"allow_indexing\":false")
+        ("--json", "")
+    ]
+    for (flag, expected) in cases {
+        let opts = parse_args([flag.clone()], ["json"], ["allow-indexing"])?
+        let input = PublishInput { slug: "demo", confirm_classification: false, allow_indexing: indexing_option(opts)? }
+        let body = std.json.encode(input)
+        if expected.is_empty() { assert !body.contains("allow_indexing") }
+        else { assert body.contains(expected) }
+    }
+    let dep = std.json.decode<Deployment>(r#"{"allow_indexing":true}"#)?
+    assert dep.allow_indexing
+    let legacy = std.json.decode<Deployment>("{}")?
+    assert !legacy.allow_indexing
+}
+
+test "indexing rejects invalid and draft options" {
+    let opts = parse_args(["--allow-indexing", "no"], [], ["allow-indexing"])?
+    let invalid = try indexing_option(opts)
+    assert match invalid.err() {
+        .Some(e) => e.code == "BadFlag"
+        .None => false
+    }
+    let draft = parse_args(["--draft", "--allow-indexing", "true"], ["draft"], ["allow-indexing"])?
+    let conflict = try indexing_option(draft)
+    assert match conflict.err() {
+        .Some(e) => e.code == "BadFlag"
+        .None => false
+    }
+}
+
 test "snapshot diff change breakdown matches Go changeOps" {
     let changes: [PreviewChange] = [
         PreviewChange { path: "a.txt", before_sha256: "", after_sha256: "", before_size: 0u64, after_size: 0u64, operation: "create" }

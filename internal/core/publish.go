@@ -25,15 +25,36 @@ func validClassification(c string) bool {
 
 // ExternalAllowed enforces GREEN/YELLOW/RED/UNCLASSIFIED and workspace policy.
 func (a *App) ExternalAllowed(projectID string, explicitConfirm bool) error {
-	pr, err := a.GetProject(Principal{IsAdmin: true, Scopes: map[string]bool{"admin": true, "projects:read": true}}, projectID)
+	_, err := a.externalProfile(projectID, "", explicitConfirm)
+	return err
+}
+
+// PublicationProfile resolves the current profile only after checking that the
+// project still belongs to the requested host and may be served externally.
+func (a *App) PublicationProfile(projectID, workspaceID string) (string, error) {
+	return a.externalProfile(projectID, workspaceID, true)
+}
+
+func (a *App) externalProfile(projectID, workspaceID string, explicitConfirm bool) (string, error) {
+	admin := Principal{IsAdmin: true, Scopes: map[string]bool{"admin": true, "projects:read": true}}
+	pr, err := a.GetProject(admin, projectID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	w, err := a.GetWorkspace(Principal{IsAdmin: true, Scopes: map[string]bool{"admin": true, "projects:read": true}}, pr.WorkspaceID)
+	if workspaceID != "" && pr.WorkspaceID != workspaceID {
+		return "", ErrNotFound
+	}
+	w, err := a.GetWorkspace(admin, pr.WorkspaceID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return classificationAllowed(pr.Classification, w.ClassificationPolicy, explicitConfirm)
+	if err := classificationAllowed(pr.Classification, w.ClassificationPolicy, explicitConfirm); err != nil {
+		return "", err
+	}
+	if pr.SecurityProfile != "" {
+		return pr.SecurityProfile, nil
+	}
+	return w.SecurityProfile, nil
 }
 
 func classificationAllowed(classification, policy string, explicitConfirm bool) error {
@@ -96,6 +117,14 @@ func (a *App) ValidateProject(p Principal, projectID string) ([]string, error) {
 
 // PublishProject creates an immutable snapshot and atomically activates a deployment.
 func (a *App) PublishProject(p Principal, projectID, slug string, explicitConfirm bool) (Deployment, Snapshot, error) {
+	return a.PublishProjectWithOptions(p, projectID, slug, explicitConfirm, nil)
+}
+
+// PublishProjectWithOptions is PublishProject with an optional per-deployment
+// search-indexing opt-in (#47). nil inherits the previous active deployment
+// for the same slug (default false = noindex). Confidential profiles can
+// never be opted in.
+func (a *App) PublishProjectWithOptions(p Principal, projectID, slug string, explicitConfirm bool, allowIndexing *bool) (Deployment, Snapshot, error) {
 	if !p.Has("deployments:write") {
 		return Deployment{}, Snapshot{}, ErrForbidden
 	}
@@ -123,6 +152,15 @@ func (a *App) PublishProject(p Principal, projectID, slug string, explicitConfir
 	if err != nil {
 		return Deployment{}, Snapshot{}, err
 	}
+	if allowIndexing != nil && *allowIndexing {
+		profile := w.SecurityProfile
+		if pr.SecurityProfile != "" {
+			profile = pr.SecurityProfile
+		}
+		if profile == "confidential" {
+			return Deployment{}, Snapshot{}, fmt.Errorf("%w: search indexing cannot be enabled for confidential profiles", ErrInvalid)
+		}
+	}
 	snap, _, err := a.createSnapshotInternal(projectID, "publish", p.DisplayName, "Snapshot at publication", true)
 	if err != nil {
 		return Deployment{}, Snapshot{}, err
@@ -138,34 +176,54 @@ func (a *App) PublishProject(p Principal, projectID, slug string, explicitConfir
 			return Deployment{}, Snapshot{}, err
 		}
 	}
-	// Identity deployments with unchanged content must not create a new deployment
-	// or notify open pages.
-	active, err := scanDeployment(a.DB.QueryRow(`SELECT `+deploymentCols+`
-		FROM deployments WHERE project_id=? AND slug=? AND active=1 LIMIT 1`, projectID, slug))
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return Deployment{}, Snapshot{}, err
-	}
-	if err == nil {
-		activeSnap, snapErr := GetSnapshotByID(a.DB, active.SnapshotID)
-		if snapErr != nil {
-			return Deployment{}, Snapshot{}, snapErr
-		}
-		if activeSnap.ManifestHash == snap.ManifestHash {
-			return active, snap, nil
-		}
-	}
-	publishURL := "https://" + w.PublishHost + "/" + slug + "/"
-	dep := Deployment{ID: NewID("dep_"), ProjectID: projectID, SnapshotID: snap.ID, Slug: slug, PublishURL: publishURL, Active: true, CreatedAt: db.Now()}
+	// Read policy and active deployment in the same SQLite snapshot as activation.
+	// A competing writer invalidates the snapshot rather than losing an opt-out.
 	tx, err := a.DB.Begin()
 	if err != nil {
 		return Deployment{}, Snapshot{}, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE deployments SET active=0 WHERE project_id=? AND slug=?`, projectID, slug); err != nil {
+	confidential, err := confidentialProject(tx, projectID)
+	if err != nil {
 		return Deployment{}, Snapshot{}, err
 	}
-	if _, err := tx.Exec(`INSERT INTO deployments(id,project_id,snapshot_id,slug,publish_url,active,created_at) VALUES(?,?,?,?,?,1,?)`,
-		dep.ID, dep.ProjectID, dep.SnapshotID, dep.Slug, dep.PublishURL, dep.CreatedAt); err != nil {
+	if confidential && allowIndexing != nil && *allowIndexing {
+		return Deployment{}, Snapshot{}, ErrInvalid
+	}
+	active, err := scanDeployment(tx.QueryRow(`SELECT `+deploymentCols+`
+		FROM deployments WHERE project_id=? AND slug=? AND active=1 LIMIT 1`, projectID, slug))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Deployment{}, Snapshot{}, err
+	}
+	effectiveAllowIndexing := false
+	if allowIndexing != nil {
+		effectiveAllowIndexing = *allowIndexing
+	} else if err == nil && !confidential {
+		effectiveAllowIndexing = active.AllowIndexing
+	}
+	if err == nil {
+		var activeHash string
+		snapErr := tx.QueryRow(`SELECT manifest_hash FROM snapshots WHERE id=?`, active.SnapshotID).Scan(&activeHash)
+		if snapErr != nil {
+			return Deployment{}, Snapshot{}, snapErr
+		}
+		if activeHash == snap.ManifestHash {
+			if effectiveAllowIndexing != active.AllowIndexing {
+				if _, err := tx.Exec(`UPDATE deployments SET allow_indexing=? WHERE id=?`, boolInt(effectiveAllowIndexing), active.ID); err != nil {
+					return Deployment{}, Snapshot{}, deploymentWriteError(err)
+				}
+				active.AllowIndexing = effectiveAllowIndexing
+			}
+			return active, snap, tx.Commit()
+		}
+	}
+	publishURL := "https://" + w.PublishHost + "/" + slug + "/"
+	dep := Deployment{ID: NewID("dep_"), ProjectID: projectID, SnapshotID: snap.ID, Slug: slug, PublishURL: publishURL, Active: true, AllowIndexing: effectiveAllowIndexing, CreatedAt: db.Now()}
+	if _, err := tx.Exec(`UPDATE deployments SET active=0 WHERE project_id=? AND slug=?`, projectID, slug); err != nil {
+		return Deployment{}, Snapshot{}, deploymentWriteError(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO deployments(id,project_id,snapshot_id,slug,publish_url,active,allow_indexing,created_at) VALUES(?,?,?,?,?,1,?,?)`,
+		dep.ID, dep.ProjectID, dep.SnapshotID, dep.Slug, dep.PublishURL, boolInt(dep.AllowIndexing), dep.CreatedAt); err != nil {
 		return Deployment{}, Snapshot{}, err
 	}
 	if _, err := tx.Exec(`UPDATE projects SET publish_domain=?,publish_url=?,updated_at=? WHERE id=?`, w.BaseDomain, publishURL, db.Now(), projectID); err != nil {
@@ -176,6 +234,21 @@ func (a *App) PublishProject(p Principal, projectID, slug string, explicitConfir
 	}
 	a.NotifyDeploymentChange(w.ID, dep.Slug)
 	return dep, snap, nil
+}
+
+func deploymentWriteError(err error) error {
+	var sqliteErr interface{ Code() int }
+	if errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == 5 { // SQLITE_BUSY, including BUSY_SNAPSHOT
+		return fmt.Errorf("%w: concurrent deployment change; retry", ErrConflict)
+	}
+	return err
+}
+
+func confidentialProject(tx *sql.Tx, id string) (bool, error) {
+	var profile string
+	err := tx.QueryRow(`SELECT COALESCE(NULLIF(p.security_profile,''),w.security_profile)
+		FROM projects p JOIN workspaces w ON w.id=p.workspace_id WHERE p.id=?`, id).Scan(&profile)
+	return profile == "confidential", err
 }
 
 func (a *App) UnpublishProject(p Principal, projectID string) (int64, error) {
@@ -208,13 +281,14 @@ func (a *App) UnpublishProject(p Principal, projectID string) (int64, error) {
 	return res.RowsAffected()
 }
 
-const deploymentCols = `id,project_id,snapshot_id,slug,publish_url,active,created_at`
+const deploymentCols = `id,project_id,snapshot_id,slug,publish_url,active,created_at,allow_indexing`
 
 func scanDeployment(row interface{ Scan(...any) error }) (Deployment, error) {
 	var d Deployment
-	var active int
-	err := row.Scan(&d.ID, &d.ProjectID, &d.SnapshotID, &d.Slug, &d.PublishURL, &active, &d.CreatedAt)
+	var active, allowIndexing int
+	err := row.Scan(&d.ID, &d.ProjectID, &d.SnapshotID, &d.Slug, &d.PublishURL, &active, &d.CreatedAt, &allowIndexing)
 	d.Active = active != 0
+	d.AllowIndexing = allowIndexing != 0
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -225,7 +299,7 @@ func (a *App) ListDeployments(p Principal, projectID string) ([]Deployment, erro
 	if _, err := a.GetProject(p, projectID); err != nil {
 		return nil, err
 	}
-	rows, err := a.DB.Query(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at FROM deployments WHERE project_id=? ORDER BY created_at DESC`, projectID)
+	rows, err := a.DB.Query(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at,allow_indexing FROM deployments WHERE project_id=? ORDER BY created_at DESC, rowid DESC`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -246,16 +320,18 @@ func (a *App) RollbackDeployment(p Principal, deploymentID string) (Deployment, 
 	if !p.Has("deployments:write") {
 		return Deployment{}, ErrForbidden
 	}
-	cur, err := scanDeployment(a.DB.QueryRow(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at FROM deployments WHERE id=?`, deploymentID))
+	cur, err := scanDeployment(a.DB.QueryRow(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at,allow_indexing FROM deployments WHERE id=?`, deploymentID))
 	if err != nil {
 		return Deployment{}, err
 	}
 	if _, err := a.GetProject(p, cur.ProjectID); err != nil {
 		return Deployment{}, err
 	}
-	prev, err := scanDeployment(a.DB.QueryRow(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at
-		FROM deployments WHERE project_id=? AND slug=? AND id!=? AND created_at<=? ORDER BY created_at DESC LIMIT 1`,
-		cur.ProjectID, cur.Slug, cur.ID, cur.CreatedAt))
+	prev, err := scanDeployment(a.DB.QueryRow(`SELECT id,project_id,snapshot_id,slug,publish_url,active,created_at,allow_indexing
+		FROM deployments WHERE project_id=? AND slug=? AND
+		(created_at<? OR (created_at=? AND rowid < (SELECT rowid FROM deployments WHERE id=?)))
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+		cur.ProjectID, cur.Slug, cur.CreatedAt, cur.CreatedAt, cur.ID))
 	if err != nil {
 		return Deployment{}, fmt.Errorf("%w: no previous deployment to roll back to", ErrNotFound)
 	}
@@ -279,7 +355,12 @@ func (a *App) RollbackDeployment(p Principal, deploymentID string) (Deployment, 
 	if _, err := tx.Exec(`UPDATE deployments SET active=0 WHERE project_id=? AND slug=?`, cur.ProjectID, cur.Slug); err != nil {
 		return Deployment{}, err
 	}
-	if _, err := tx.Exec(`UPDATE deployments SET active=1 WHERE id=?`, prev.ID); err != nil {
+	confidential, err := confidentialProject(tx, cur.ProjectID)
+	if err != nil {
+		return Deployment{}, err
+	}
+	if err := tx.QueryRow(`UPDATE deployments SET active=1,allow_indexing=CASE WHEN ? THEN 0 ELSE allow_indexing END
+		WHERE id=? RETURNING allow_indexing`, confidential, prev.ID).Scan(&prev.AllowIndexing); err != nil {
 		return Deployment{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -296,7 +377,7 @@ func (a *App) RollbackDeployment(p Principal, deploymentID string) (Deployment, 
 
 // ActiveDeployment resolves a public slug on a workspace's publish host.
 func (a *App) ActiveDeployment(workspaceID, slug string) (Deployment, error) {
-	return scanDeployment(a.DB.QueryRow(`SELECT d.id,d.project_id,d.snapshot_id,d.slug,d.publish_url,d.active,d.created_at
+	return scanDeployment(a.DB.QueryRow(`SELECT d.id,d.project_id,d.snapshot_id,d.slug,d.publish_url,d.active,d.created_at,d.allow_indexing
 		FROM deployments d JOIN projects pr ON pr.id=d.project_id
 		WHERE pr.workspace_id=? AND d.slug=? AND d.active=1 LIMIT 1`, workspaceID, slug))
 }

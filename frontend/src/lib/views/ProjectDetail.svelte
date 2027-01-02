@@ -193,7 +193,13 @@
 {:else if tab === 'versionen'}
   <HistoryPanel {projectID} workspaceID={workspace?.id ?? project?.workspace_id ?? ''} {notify} onchanged={onchanged} />
 {:else if tab === 'veroeffentlichung'}
-  <PublishPanel {projectID} {notify} onchanged={onchanged} />
+  {#if project?.id === projectID}
+    {#key projectID}
+      <PublishPanel {projectID} defaultSlug={project.slug}
+        confidential={(project.security_profile || workspace?.security_profile) === 'confidential'}
+        {notify} {onchanged} />
+    {/key}
+  {/if}
 {:else if tab === 'freigaben'}
   <SharesPanel {projectID} {workspace} {notify} onchanged={onchanged} />
 {:else if tab === 'statistik'}

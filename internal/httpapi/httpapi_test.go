@@ -81,6 +81,91 @@ func doReq(t *testing.T, method, url, host, token string, body any) (*http.Respo
 	return resp, b
 }
 
+func assertNoIndex(t *testing.T, resp *http.Response) {
+	t.Helper()
+	if got := resp.Header.Get("X-Robots-Tag"); got != "noindex, nofollow, noarchive" {
+		t.Fatalf("%s %s: X-Robots-Tag=%q", resp.Request.Host, resp.Status, got)
+	}
+}
+
+func TestNoIndexAcrossOrigins(t *testing.T) {
+	ts, _, token := setupTestServer(t)
+	for _, path := range []string{"/", "/readyz", "/auth/me", "/api/v1/projects", "/mcp", "/mcp/invalid", "/.well-known/oauth-authorization-server"} {
+		t.Run(path, func(t *testing.T) {
+			resp, _ := doReq(t, "GET", ts.URL+path, "spaces.all-the.rest", "", nil)
+			assertNoIndex(t, resp)
+		})
+	}
+	resp, _ := doReq(t, "POST", ts.URL+"/api/v1/setup-link", "spaces.all-the.rest", token, nil)
+	if resp.StatusCode != 201 {
+		t.Fatalf("setup: %s", resp.Status)
+	}
+	assertNoIndex(t, resp)
+	for _, host := range []string{"unknown.example", "publish.all-the.rest", "share.all-the.rest"} {
+		resp, _ := doReq(t, "GET", ts.URL+"/missing/", host, "", nil)
+		if resp.StatusCode != 404 {
+			t.Fatalf("%s: %s", host, resp.Status)
+		}
+		assertNoIndex(t, resp)
+	}
+}
+
+func TestPublishFailsClosedOnPolicyErrors(t *testing.T) {
+	for name, fault := range map[string]string{
+		"project":        `ALTER TABLE projects RENAME COLUMN title TO unavailable`,
+		"workspace":      `ALTER TABLE workspaces RENAME COLUMN classification_policy TO unavailable`,
+		"classification": `UPDATE projects SET classification='RED'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts, app, token := setupTestServer(t)
+			admin, err := app.AuthenticateAPIKey(token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pr, err := app.CreateProject(admin, "all-the-rest", "policy", "Policy", "GREEN", "interactive", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := app.WriteFiles(admin, pr.ID, "patch", []core.FileInput{{Path: "index.html", Content: []byte("public")}}, ""); err != nil {
+				t.Fatal(err)
+			}
+			on := true
+			if _, _, err := app.PublishProjectWithOptions(admin, pr.ID, "", true, &on); err != nil {
+				t.Fatal(err)
+			}
+			const host = "publish.all-the.rest"
+			resp, body := doReq(t, "GET", ts.URL+"/policy/", host, "", nil)
+			if resp.StatusCode != 200 || string(body) != "public" || resp.Header.Get("X-Robots-Tag") != "" {
+				t.Fatalf("opt-in: %s %s", resp.Status, body)
+			}
+			missing, notFound := doReq(t, "GET", ts.URL+"/policy/missing", host, "", nil)
+			assertNoIndex(t, missing)
+			req, err := http.NewRequest("GET", ts.URL+"/policy/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = host
+			req.Header.Set("Range", "bytes=999-")
+			ranged, _, err := readResp(http.DefaultClient.Do(req))
+			if err != nil || ranged.StatusCode != 416 {
+				t.Fatalf("range: %v %v", ranged, err)
+			}
+			assertNoIndex(t, ranged)
+			if _, err := app.DB.Exec(fault); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.ActiveDeployment(pr.WorkspaceID, pr.Slug); err != nil {
+				t.Fatalf("fixture must still resolve active deployment: %v", err)
+			}
+			resp, body = doReq(t, "GET", ts.URL+"/policy/", host, "", nil)
+			if resp.StatusCode != 404 || !bytes.Equal(body, notFound) || resp.Header.Get("ETag") != "" {
+				t.Fatalf("policy error: %s %s", resp.Status, body)
+			}
+			assertNoIndex(t, resp)
+		})
+	}
+}
+
 func TestRESTWorkflowDeliveryAndRanges(t *testing.T) {
 	ts, _, token := setupTestServer(t)
 	adminHost := "spaces.all-the.rest"
@@ -231,6 +316,7 @@ func TestRESTWorkflowDeliveryAndRanges(t *testing.T) {
 	if sResp.StatusCode != 401 {
 		t.Fatalf("protected share without password: %d", sResp.StatusCode)
 	}
+	assertNoIndex(t, sResp)
 	form := strings.NewReader("password=secret")
 	authReq, _ := http.NewRequest("POST", ts.URL+"/share-auth/"+sh.Token, form)
 	authReq.Host = "share.all-the.rest"
@@ -240,6 +326,7 @@ func TestRESTWorkflowDeliveryAndRanges(t *testing.T) {
 	if aResp.StatusCode != 303 {
 		t.Fatalf("share auth: %d", aResp.StatusCode)
 	}
+	assertNoIndex(t, aResp)
 	cookies := aResp.Cookies()
 	sReq2, _ := http.NewRequest("GET", ts.URL+"/"+sh.Token+"/", nil)
 	sReq2.Host = "share.all-the.rest"
@@ -309,6 +396,7 @@ func TestAdminOriginSandboxAndConfidentialCache(t *testing.T) {
 	if redeemResp.StatusCode != 201 {
 		t.Fatalf("redeem: %d %s", redeemResp.StatusCode, redeemBody)
 	}
+	assertNoIndex(t, redeemResp)
 	replayResp, _ := doReq(t, "POST", ts.URL+"/auth/setup", adminHost, "", map[string]any{"token": setup.SetupToken, "name": "replay"})
 	if replayResp.StatusCode != 403 {
 		t.Fatalf("replay accepted: %d", replayResp.StatusCode)
@@ -425,6 +513,200 @@ func TestPublishFrameAncestorsAllowlist(t *testing.T) {
 	adminResp, _ := doReq(t, "GET", ts.URL+"/readyz", adminHost, "", nil)
 	if adminResp.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(adminResp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("admin framing must be denied: %v", adminResp.Header)
+	}
+}
+
+func TestPublishAllowIndexingOptIn(t *testing.T) {
+	ts, app, token := setupTestServer(t)
+	adminHost := "spaces.all-the.rest"
+	publishHost := "publish.all-the.rest"
+
+	resp, b := doReq(t, "POST", ts.URL+"/api/v1/projects", adminHost, token, map[string]any{
+		"workspace_id": "all-the-rest", "slug": "indexing-demo", "title": "Indexing Demo", "classification": "GREEN",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create project: %d %s", resp.StatusCode, b)
+	}
+	var pr core.Project
+	_ = json.Unmarshal(b, &pr)
+
+	writeIndex := func(content string) {
+		t.Helper()
+		resp, b := doReq(t, "PUT", ts.URL+"/api/v1/projects/"+pr.ID+"/files", adminHost, token, map[string]any{
+			"mode": "patch", "files": []any{map[string]any{"path": "index.html", "content": b64([]byte(content)), "mime": "text/html"}},
+		})
+		if resp.StatusCode != 200 {
+			t.Fatalf("write files: %d %s", resp.StatusCode, b)
+		}
+	}
+	writeIndex("<h1>indexing demo v1</h1>\n")
+
+	publish := func(body map[string]any) (core.Deployment, []byte, int) {
+		t.Helper()
+		resp, b := doReq(t, "POST", ts.URL+"/api/v1/projects/"+pr.ID+"/publish", adminHost, token, body)
+		if resp.StatusCode != 200 {
+			return core.Deployment{}, b, resp.StatusCode
+		}
+		var out struct {
+			Deployment core.Deployment `json:"deployment"`
+			Snapshot   core.Snapshot   `json:"snapshot"`
+		}
+		if err := json.Unmarshal(b, &out); err != nil {
+			t.Fatalf("decode publish response: %v (%s)", err, b)
+		}
+		return out.Deployment, b, resp.StatusCode
+	}
+	var validator string
+	deliver := func() (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", ts.URL+"/indexing-demo/", nil)
+		req.Host = publishHost
+		req.Header.Set("If-None-Match", validator)
+		r, body, err := readResp(http.DefaultClient.Do(req))
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := r.Header.Get("ETag")
+		if next == "" || next == validator || !strings.Contains(r.Header.Get("Cache-Control"), "no-cache") {
+			t.Fatalf("expected fresh validator and mandatory revalidation: %v", r.Header)
+		}
+		validator = next
+		req.Header.Set("If-None-Match", validator)
+		cached, _, err := readResp(http.DefaultClient.Do(req))
+		if err != nil || cached.StatusCode != 304 || cached.Header.Get("X-Robots-Tag") != r.Header.Get("X-Robots-Tag") {
+			t.Fatalf("unchanged policy: %v %v", cached, err)
+		}
+		return r, body
+	}
+	assertRobots := func(wantNoindex bool) []byte {
+		t.Helper()
+		r, body := deliver()
+		if r.StatusCode != 200 {
+			t.Fatalf("delivery: %d %s", r.StatusCode, body)
+		}
+		_, present := r.Header["X-Robots-Tag"]
+		if wantNoindex {
+			if !present || !strings.Contains(r.Header.Get("X-Robots-Tag"), "noindex") {
+				t.Fatalf("expected noindex header, got %v", r.Header)
+			}
+		} else if present {
+			t.Fatalf("expected X-Robots-Tag absent, got %q", r.Header.Get("X-Robots-Tag"))
+		}
+		return body
+	}
+
+	reject := func(raw string, want core.Deployment) {
+		t.Helper()
+		req, err := http.NewRequest("POST", ts.URL+"/api/v1/projects/"+pr.ID+"/publish", strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = adminHost
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		r, body, err := readResp(http.DefaultClient.Do(req))
+		if err != nil || r.StatusCode != 400 || !strings.Contains(string(body), "invalid_input") {
+			t.Fatalf("publish %q: %v %s %v", raw, r, body, err)
+		}
+		deps, err := app.ListDeployments(core.Principal{IsAdmin: true, Scopes: map[string]bool{"projects:read": true}}, pr.ID)
+		if err != nil || (want.ID == "" && len(deps) != 0) || (want.ID != "" && (len(deps) != 1 || deps[0] != want)) {
+			t.Fatalf("publish %q changed deployment: %+v, want %+v (%v)", raw, deps, want, err)
+		}
+	}
+	reject(`{"allow_indexing":true`, core.Deployment{})
+	// A genuinely empty body retains the original no-options behavior.
+	resp, b = doReq(t, "POST", ts.URL+"/api/v1/projects/"+pr.ID+"/publish", adminHost, token, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("empty publish: %d %s", resp.StatusCode, b)
+	}
+	dep, _, status := publish(map[string]any{"confirm_classification": true})
+	if status != 200 {
+		t.Fatalf("initial publish: %d", status)
+	}
+	if dep.AllowIndexing {
+		t.Fatalf("initial deployment must default allow_indexing=false: %+v", dep)
+	}
+	assertRobots(true)
+	firstID := dep.ID
+
+	// Identity republish with explicit opt-in updates the active row in place.
+	dep, _, status = publish(map[string]any{"confirm_classification": true, "allow_indexing": true})
+	if status != 200 {
+		t.Fatalf("opt-in publish: %d", status)
+	}
+	if !dep.AllowIndexing {
+		t.Fatalf("opt-in deployment must show allow_indexing=true: %+v", dep)
+	}
+	if dep.ID != firstID {
+		t.Fatalf("identity opt-in must update in place, got new deployment %s (was %s)", dep.ID, firstID)
+	}
+	assertRobots(false)
+	reject(`{"allow_indexing":false,"slug":42}`, dep)
+
+	// Publishing changed content without the field inherits the opt-in.
+	writeIndex("<h1>indexing demo v2</h1>\n")
+	for _, raw := range []string{
+		" ", "null", "[]", `{"allow_indexing":fal`, `{"allow_indexing":"false"}`,
+		`{"allow_indexing":null}`, `{"allow_indexing":false} {}`, `{} junk`,
+		`{"allow_indexing":false,"allow_indexing":true}`, `{"allow_indxing":false}`,
+		`{"confirm_classification":1}`,
+	} {
+		reject(raw, dep)
+	}
+	dep, _, status = publish(map[string]any{"confirm_classification": true})
+	if status != 200 {
+		t.Fatalf("inherited publish: %d", status)
+	}
+	if !dep.AllowIndexing {
+		t.Fatalf("inherited deployment must keep allow_indexing=true: %+v", dep)
+	}
+	if body := assertRobots(false); string(body) != "<h1>indexing demo v2</h1>\n" {
+		t.Fatalf("inherited delivery body: %q", body)
+	}
+
+	// Explicit opt-out restores noindex (identity publish on unchanged v2).
+	dep, _, status = publish(map[string]any{"confirm_classification": true, "allow_indexing": false})
+	if status != 200 {
+		t.Fatalf("opt-out publish: %d", status)
+	}
+	if dep.AllowIndexing {
+		t.Fatalf("opt-out deployment must show allow_indexing=false: %+v", dep)
+	}
+	assertRobots(true)
+
+	// Negative: confidential workspace (photography) must reject allow_indexing=true.
+	resp, b = doReq(t, "POST", ts.URL+"/api/v1/projects", adminHost, token, map[string]any{
+		"workspace_id": "photography", "slug": "confidential-index", "classification": "GREEN", "profile": "confidential",
+	})
+	if resp.StatusCode != 201 {
+		t.Fatalf("create confidential project: %d %s", resp.StatusCode, b)
+	}
+	var cpr core.Project
+	_ = json.Unmarshal(b, &cpr)
+	resp, b = doReq(t, "PUT", ts.URL+"/api/v1/projects/"+cpr.ID+"/files", adminHost, token, map[string]any{
+		"mode": "patch", "files": []any{map[string]any{"path": "index.html", "content": b64([]byte("<h1>secret</h1>\n")), "mime": "text/html"}},
+	})
+	if resp.StatusCode != 200 {
+		t.Fatalf("write confidential files: %d %s", resp.StatusCode, b)
+	}
+	resp, b = doReq(t, "POST", ts.URL+"/api/v1/projects/"+cpr.ID+"/publish", adminHost, token, map[string]any{
+		"confirm_classification": true, "allow_indexing": true,
+	})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "invalid_input") {
+		t.Fatalf("confidential opt-in must be 400 invalid_input, got %d %s", resp.StatusCode, b)
+	}
+	var n int
+	if err := app.DB.QueryRow(`SELECT COUNT(*) FROM deployments WHERE project_id=?`, cpr.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("confidential opt-in must not create a deployment, count=%d", n)
+	}
+	req, _ := http.NewRequest("GET", ts.URL+"/confidential-index/", nil)
+	req.Host = "publish.reisinger.pictures"
+	r, _, _ := readResp(http.DefaultClient.Do(req))
+	if r.StatusCode != 404 {
+		t.Fatalf("confidential opt-in must not activate a deployment, delivery=%d", r.StatusCode)
 	}
 }
 

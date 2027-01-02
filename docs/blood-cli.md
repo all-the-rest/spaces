@@ -23,7 +23,7 @@ publish) shared with the Go server.
 | `share create --project SLUG [--label TEXT] [--password TEXT] [--expires-at RFC3339]` | yes | one-time capability token shown only on creation; `--json` also supported |
 | `deploy [DIR] [--project SLUG \| --workspace ID] [--draft] [--dry-run] [--mode sync\|patch] [--retries N]` | yes | `missing-blobs` + upload-session + binary PUT `/api/v1/transfers/upload/{token}` + `write_files` (sync/patch, 409 conflict handling, optimistic `base_revision`) + publish unless `--draft`; uploaded blobs stay staged until the atomic `write_files` commit (no `transfers/complete` call). `--retries 0` disables retries (default 3). |
 | `preview [--project SLUG] [--json]` | yes | `POST /api/v1/projects/{id}/preview` |
-| `publish [--project SLUG] [--confirm-classification] [--json]` | yes | `POST /api/v1/projects/{id}/publish` |
+| `publish [--project SLUG] [--confirm-classification] [--allow-indexing true\|false] [--json]` | yes | `POST /api/v1/projects/{id}/publish` |
 | `unpublish [--project SLUG] [--json]` | yes | `POST /api/v1/projects/{id}/unpublish` |
 | `live-preview [--project SLUG] [--json]` | yes | `POST /api/v1/projects/{id}/live-preview`; 404 maps to a graceful "not available on this server" error |
 | `--version` / `--help` | yes | |
@@ -32,6 +32,20 @@ publish) shared with the Go server.
 create --json`. Flags may appear after positional arguments; the custom flag parser is
 kept intentionally for exact CLI compatibility (`--flag=value`, options after positionals,
 `--` terminator) instead of `@derive(cli.Command)`.
+
+## Search indexing
+
+Both `publish` and `deploy` accept `--allow-indexing true` to permit indexing or
+`--allow-indexing false` to restore noindex, even for unchanged content. Omit the
+flag to inherit the active deployment's setting for that project and slug. New
+links default to noindex. The flag conflicts with `--draft`; confidential profiles
+cannot opt in. Publish, deploy and rollback output report the deployment's
+`allow_indexing` preference, not whether a search engine has indexed the page.
+
+```sh
+spaces-blood-cli deploy dist --project demo --allow-indexing=true
+spaces-blood-cli publish --project demo --allow-indexing=false
+```
 
 ## Protocol and implementation notes
 
@@ -99,7 +113,7 @@ store and the default `/spaces-blood-cli` binary are gitignored.
 
 ## Validation and security status
 
-Focused local validation is limited to `blood lint`, `blood check`, `blood test` (33 unit
+Focused local validation is limited to `blood lint`, `blood check`, `blood test` (unit
 tests including globs2 MIME/hash parity, upload retry counts, UTF-8-safe redaction and
 stubbed HTTP client tests), `blood build`, and `--version` / `--help` smoke checks.
 The Go, frontend and Playwright E2E suites run in CI; there is no Blood compiler job

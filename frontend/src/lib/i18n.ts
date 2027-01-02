@@ -219,6 +219,11 @@ export const messages: Record<Lang, Record<string, string>> = {
     'publish.issues': '{count} Validierungshinweis(e)',
     'publish.publicSlug': 'Öffentlicher Slug',
     'publish.confirmClassification': 'Klassifizierung für externe Veröffentlichung bestätigen',
+    'publish.allowIndexing': 'Suchmaschinen-Indexierung für diesen Link erlauben',
+    'publish.allowIndexingHint':
+      'Neue Links sind standardmäßig auf noindex gesetzt. Aktive Links behalten ihre Einstellung.',
+    'publish.indexed': 'Indexierung erlaubt',
+    'publish.notIndexed': 'Indexierung nicht erlaubt (noindex)',
     'action.publish': 'Veröffentlichen',
     'action.unpublish': 'Veröffentlichung aufheben',
     'publish.privatePreview': 'Private Vorschau erstellen',
@@ -230,12 +235,12 @@ export const messages: Record<Lang, Record<string, string>> = {
     'publish.snapshotPrefix': 'Snapshot ',
     'publish.deployments': 'Deployments',
     'publish.noDeployments': 'Noch keine Deployments.',
-    'action.rollback': 'Rollback',
+    'action.rollback': 'Zum Vorgänger zurückrollen',
     'notify.published': 'Veröffentlicht: {url}',
     'confirm.unpublish': 'Alle aktiven Veröffentlichungen dieses Projekts deaktivieren?',
     'notify.unpublished': '{count} Veröffentlichung(en) deaktiviert.',
     'notify.previewCreatedPrivate': 'Vorschau-Link erstellt (dauerhaft, Login erforderlich).',
-    'confirm.rollback': 'Auf Deployment „{slug}“ ({date}) zurückrollen?',
+    'confirm.rollback': 'Aktives Deployment „{slug}“ auf den Vorgänger ({date}, Snapshot {snapshot}) zurückrollen?',
     'notify.rollbackDone': 'Rollback durchgeführt.',
 
     // SharesPanel
@@ -597,6 +602,11 @@ export const messages: Record<Lang, Record<string, string>> = {
     'publish.issues': '{count} validation warning(s)',
     'publish.publicSlug': 'Public slug',
     'publish.confirmClassification': 'Confirm classification for external publishing',
+    'publish.allowIndexing': 'Allow search engines to index this link',
+    'publish.allowIndexingHint':
+      'New links default to noindex. Active links keep their setting.',
+    'publish.indexed': 'Indexing allowed',
+    'publish.notIndexed': 'Indexing not allowed (noindex)',
     'action.publish': 'Publish',
     'action.unpublish': 'Unpublish',
     'publish.privatePreview': 'Create private preview',
@@ -608,12 +618,12 @@ export const messages: Record<Lang, Record<string, string>> = {
     'publish.snapshotPrefix': 'Snapshot ',
     'publish.deployments': 'Deployments',
     'publish.noDeployments': 'No deployments yet.',
-    'action.rollback': 'Rollback',
+    'action.rollback': 'Roll back to previous',
     'notify.published': 'Published: {url}',
     'confirm.unpublish': 'Disable all active publications of this project?',
     'notify.unpublished': '{count} publication(s) disabled.',
     'notify.previewCreatedPrivate': 'Preview link created (permanent, login required).',
-    'confirm.rollback': 'Roll back to deployment "{slug}" ({date})?',
+    'confirm.rollback': 'Roll back active deployment "{slug}" to its predecessor ({date}, snapshot {snapshot})?',
     'notify.rollbackDone': 'Rollback completed.',
 
     // SharesPanel

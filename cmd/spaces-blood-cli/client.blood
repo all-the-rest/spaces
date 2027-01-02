@@ -325,8 +325,8 @@ pub fn write_files(c: Client, project_id: str, mode: str, base_revision: str, fi
     call_json<WriteFilesOutput>(c, .Put, "/projects/${escape_path(project_id)}/files", std.json.encode(input))?
 }
 
-pub fn publish_project(c: Client, project_id: str, slug: str, confirm: bool) -> PublishOutput needs { http.Client, std.sys.Clock } fails { CliError } {
-    let input = PublishInput { slug: slug.clone(), confirm_classification: confirm }
+pub fn publish_project(c: Client, project_id: str, slug: str, confirm: bool, allow_indexing: Option<bool>) -> PublishOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    let input = PublishInput { slug: slug.clone(), confirm_classification: confirm, allow_indexing }
     call_json<PublishOutput>(c, .Post, "/projects/${escape_path(project_id)}/publish", std.json.encode(input))?
 }
 

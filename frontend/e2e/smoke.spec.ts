@@ -257,12 +257,90 @@ test('@feature:live-preview create and revoke link', { tag: ['@feature:live-prev
   expect(revokeRequests).toEqual(['POST']);
 });
 
+test('Indexing follows the active slug', { tag: ['@regression', '@feature:indexing'] }, async ({ page }) => {
+  await mockApi(page);
+  await page.route('**/api/v1/projects/prj_1', route =>
+    route.fulfill({ json: { ...projects[0], security_profile: 'interactive' } }));
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/projects/prj_1/deployments', async route => {
+    await pending;
+    await route.fulfill({ json: [
+      { id: '1', slug: 'old', active: false, allow_indexing: true },
+      { id: '2', slug: 'portfolio', active: true, allow_indexing: true },
+      { id: '3', slug: 'other', active: true, allow_indexing: false }
+    ].map(dep => ({ ...dep, created_at: projects[0].created_at })) });
+  });
+  await page.route('**/api/v1/projects/prj_1/publish', route =>
+    route.fulfill({ json: { deployment: { slug: 'portfolio' } } }));
+  await page.goto('/#/projekt/prj_1/veroeffentlichung');
+  const slug = page.locator('#publish-slug');
+  const box = page.getByRole('checkbox', { name: /Suchmaschinen/ });
+  const submit = page.getByRole('button', { name: 'Veröffentlichen', exact: true });
+  await expect(submit).toBeDisabled();
+  await expect(slug).toBeDisabled();
+  release();
+  await expect(slug).toHaveValue('portfolio');
+  await expect(box).toBeChecked();
+  await expect(box).toHaveAccessibleDescription(/noindex/);
+  for (const value of ['other', 'old', 'new', 'another']) {
+    await slug.fill(value);
+    await expect(box).not.toBeChecked();
+    await box.check();
+  }
+  await slug.fill('portfolio');
+  await box.uncheck();
+  await slug.fill('other');
+  await slug.fill('');
+  await expect(box).toBeChecked();
+  await box.uncheck();
+  const request = page.waitForRequest('**/api/v1/projects/prj_1/publish');
+  await submit.click();
+  expect((await request).postDataJSON()).toMatchObject({ slug: 'portfolio', allow_indexing: false });
+});
+
+test('Rollback confirms the actual predecessor and stops at the oldest version', { tag: ['@regression', '@feature:rollback'] }, async ({ page }) => {
+  await mockApi(page);
+  let entries = ['C', 'B', 'A'].map(id => ({
+    id, project_id: 'prj_1', snapshot_id: `snap_${id}`, slug: 'portfolio',
+    publish_url: '', active: id === 'C', allow_indexing: false,
+    created_at: '2026-12-29T12:00:00.000000000Z'
+  }));
+  await page.route('**/api/v1/projects/prj_1/deployments', route => route.fulfill({ json: entries }));
+  await page.route('**/api/v1/deployments/*/rollback', route => {
+    const source = new URL(route.request().url()).pathname.split('/').at(-2);
+    const index = entries.findIndex(entry => entry.id === source);
+    if (index < 0 || !entries[index].active || !entries[index + 1]) {
+      return route.fulfill({ status: 409, json: { error: 'invalid rollback' } });
+    }
+    const target = entries[index + 1].id;
+    entries = entries.map(entry => ({ ...entry, active: entry.id === target }));
+    return route.fulfill({ json: entries[index + 1] });
+  });
+  await page.goto('/#/projekt/prj_1/veroeffentlichung');
+  const rollback = page.getByRole('button', { name: 'Zum Vorgänger zurückrollen' });
+  for (const [source, target] of [['C', 'B'], ['B', 'A']]) {
+    await expect(rollback).toHaveCount(1);
+    const request = page.waitForRequest(`**/api/v1/deployments/${source}/rollback`);
+    const pendingDialog = page.waitForEvent('dialog');
+    const click = rollback.click();
+    const dialog = await pendingDialog;
+    expect(dialog.message()).toContain(`snap_${target}`);
+    await dialog.accept();
+    await click;
+    expect((await request).method()).toBe('POST');
+    await expect(page.locator('.list-item').filter({ hasText: `snap_${target}` }).getByText('Aktiv', { exact: true })).toBeVisible();
+  }
+  await expect(rollback).toHaveCount(0);
+});
+
 test('@feature:reload opt-in script hint in Admin UI', { tag: ['@feature:reload'] }, async ({ page }) => {
   await mockApi(page);
   await page.goto('/#/projekt/prj_1/veroeffentlichung');
 
   await expect(page.getByRole('heading', { name: 'Veröffentlichung' })).toBeVisible();
   await expect(page.getByText('Hinweis: Veröffentlichte Seiten können Aktualisierungshinweise aktivieren mit')).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /Suchmaschinen/ })).toHaveCount(0);
   await expect(page.locator('code', { hasText: '/__spaces/reload.js' })).toContainText('data-spaces-reload="prompt"');
 });
 

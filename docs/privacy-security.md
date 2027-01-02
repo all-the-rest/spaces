@@ -31,6 +31,17 @@ retention decisions, processor agreements and risk assessment.
   pruned after 90 days by the central cleanup. Responses are `no-store`.
 - Protected content is served with `Cache-Control: private, no-store`, `X-Robots-Tag: noindex`,
   and restrictive CSP. No public caching of protected resources.
+- All origins send `X-Robots-Tag: noindex, nofollow, noarchive` by default, including
+  admin, setup, MCP, password challenges and error responses. Only successfully
+  delivered published files can opt out of this header:
+  search-engine indexing is opt-in per deployment at publish time via UI, REST/MCP
+  (`allow_indexing`) or CLI (`--allow-indexing true|false`). Omission inherits only from the active deployment of the same
+  project and slug. New links and links published after unpublishing default to noindex.
+  Rollback reactivates the preceding deployment of the same slug, restoring that predecessor's stored preference. The admin UI offers this action on the active deployment only when a predecessor exists and confirms its snapshot. Under a confidential
+  profile, publishing or rolling back clears that preference on the activated deployment.
+  Public caches must revalidate; a policy change changes the ETag even for identical bytes.
+  Confidential profiles and all share/live-preview links always remain noindex, and no
+  `robots.txt` is served.
 - Session cookies: HttpOnly, SameSite=Lax, Secure in production, host-only; session values
   stored as SHA-256 hashes.
 - Temporary upload files, abandoned upload sessions and upload/download URLs expire and
@@ -96,7 +107,7 @@ bounded by a central subscription cap (64 per key, 128 total) plus a 15-second h
 The opt-in reload helper `/__spaces/reload.js` is served only on `publish.*` as trusted
 static Spaces code (no cookies, tokens or external requests); pages using the `static`
 CSP profile block it via `script-src 'none'`, while `interactive` and `confidential`
-allow same-origin scripts. Published content caching remains unchanged.
+allow same-origin scripts.
 
 ## Operator decisions
 

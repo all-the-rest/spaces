@@ -28,33 +28,27 @@ func (s *Server) deliveryHandler(w http.ResponseWriter, r *http.Request, ws conf
 	}
 	var manifest core.Manifest
 	var profile string
-	var protected bool
-	cacheControl := "public, max-age=300"
+	var protected, allowIndexing bool
+	cacheControl := "public, no-cache"
 
 	if kind == "publish" {
-		if profile == "" {
-			profile = "confidential"
-		}
 		dep, err := s.App.ActiveDeployment(ws.ID, key)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		snap, err := core.GetSnapshotByID(s.App.DB, dep.SnapshotID)
+		profile, err = s.App.PublicationProfile(dep.ProjectID, ws.ID)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		manifest = snap.Manifest
-		profile = ws.SecurityProfile
-		pr, err := s.App.GetProject(core.Principal{UserID: "usr_admin", IsAdmin: true, Scopes: map[string]bool{"admin": true, "projects:read": true}}, dep.ProjectID)
-		if err == nil && pr.SecurityProfile != "" {
-			profile = pr.SecurityProfile
-		}
-		if err := s.App.ExternalAllowed(dep.ProjectID, true); err != nil && core.IsClassified(err) {
+		snap, err := core.GetSnapshotByID(s.App.DB, dep.SnapshotID)
+		if err != nil || snap.ProjectID != dep.ProjectID {
 			http.NotFound(w, r)
 			return
 		}
+		manifest = snap.Manifest
+		allowIndexing = dep.AllowIndexing && (profile == "static" || profile == "interactive")
 	} else {
 		sh, err := s.App.ResolveShare(key)
 		if err != nil {
@@ -102,7 +96,27 @@ func (s *Server) deliveryHandler(w http.ResponseWriter, r *http.Request, ws conf
 		return
 	}
 	defer f.Close()
+	if kind == "publish" {
+		// A 304 cannot remove a cached X-Robots-Tag. Change validators
+		// when indexing changes, even for identical file bytes.
+		policy := "noindex"
+		if allowIndexing {
+			policy = "index"
+			w = indexableFileWriter{w}
+		}
+		w.Header().Set("ETag", `"`+entry.SHA256+"-"+policy+`"`)
+	}
 	serveStream(w, r, f, entry, cacheControl)
+}
+
+// Keep the default noindex on stream errors (including invalid ranges).
+type indexableFileWriter struct{ http.ResponseWriter }
+
+func (w indexableFileWriter) WriteHeader(status int) {
+	if status == http.StatusOK || status == http.StatusPartialContent || status == http.StatusNotModified {
+		w.Header().Del("X-Robots-Tag")
+	}
+	w.ResponseWriter.WriteHeader(status)
 }
 
 func (s *Server) shareAuthorized(w http.ResponseWriter, r *http.Request, sh core.Share, token string) bool {
@@ -150,8 +164,11 @@ func (s *Server) secureCookies(r *http.Request) bool {
 
 // serveStream implements ETag, conditional requests, Range and streaming delivery.
 func serveStream(w http.ResponseWriter, r *http.Request, f io.ReadSeeker, e core.FileEntry, cacheControl string) {
-	etag := `"` + e.SHA256 + `"`
-	w.Header().Set("ETag", etag)
+	etag := w.Header().Get("ETag")
+	if etag == "" {
+		etag = `"` + e.SHA256 + `"`
+		w.Header().Set("ETag", etag)
+	}
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Cache-Control", cacheControl)
 	if e.MIME != "" {

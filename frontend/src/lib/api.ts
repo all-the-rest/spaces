@@ -295,10 +295,10 @@ export const api = {
 
   validate: (id: string) =>
     get<ValidationResult>(`/api/v1/projects/${encodeURIComponent(id)}/validate`),
-  publish: (id: string, slug = '', confirm_classification = false) =>
+  publish: (id: string, slug = '', confirm_classification = false, allow_indexing?: boolean) =>
     post<{ deployment: Deployment; snapshot: Snapshot }>(
       `/api/v1/projects/${encodeURIComponent(id)}/publish`,
-      { slug, confirm_classification }
+      { slug, confirm_classification, ...(allow_indexing !== undefined ? { allow_indexing } : {}) }
     ),
   unpublish: (id: string) =>
     post<{ unpublished: number }>(`/api/v1/projects/${encodeURIComponent(id)}/unpublish`),

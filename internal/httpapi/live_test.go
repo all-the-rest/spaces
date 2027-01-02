@@ -671,11 +671,11 @@ func TestPublishedReloadEndpointSSEAndScript(t *testing.T) {
 	}
 	_ = json.Unmarshal([]byte(body), &dep1)
 
-	// Published content caching headers remain unchanged.
+	// Published content may be stored but must revalidate its indexing policy.
 	resp = hostReq(t, "GET", ts.URL+"/reload-site/", pubHost, "", nil)
 	body = readBody(t, resp)
 	if resp.StatusCode != 200 || body != "<h1>Release 1</h1>" ||
-		resp.Header.Get("Cache-Control") != "public, max-age=300" || resp.Header.Get("ETag") == "" {
+		resp.Header.Get("Cache-Control") != "public, no-cache" || resp.Header.Get("ETag") == "" {
 		t.Fatalf("publish delivery changed: %d %q %v", resp.StatusCode, body, resp.Header)
 	}
 

@@ -24,10 +24,34 @@ test "manifest hash matches sha256 of canonical Go JSON" {
     assert total_bytes(entries.view_of()) == 13u64
 }
 
+// Pin the database used for the Go goldens, not the machine running the tests.
+const TEST_GLOBS: str = """
+50:application/vnd.oasis.opendocument.formula-template:*.otf
+50:font/otf:*.otf
+50:application/x-yaml:*.yaml
+50:application/x-yaml:*.yml
+50:application/x-compressed-tar:*.tgz
+50:text/markdown:*.md
+50:font/woff2:*.woff2
+50:image/x-icon:*.ico
+"""
+
+test "mime.types overrides builtins only in fallback mode" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("spaces-blood-types-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = path_join(std.r#test.TempDir.path(td), "mime.types")
+        std.sys.Fs.write(path, std.bytes.of_str("image/x-icon ico\nfont/otf otf\n"))?
+        let types = mime_types_from("", [path.clone()])
+        assert mime_for("a.ico", types) == "image/x-icon"
+        assert mime_for("a.otf", types) == "font/otf"
+        assert mime_for("a.ico", mime_types_from(TEST_GLOBS, [path])) == "image/vnd.microsoft.icon"
+    }
+}
+
 test "MIME resolution matches Go mime.TypeByExtension (globs2 precedence)" {
     provide { std.sys.Host } {
-        let types = load_mime_types()
-        // Ground truth from Go stdlib mime.TypeByExtension on this host (globs2 loaded).
+        let types = mime_types_from(TEST_GLOBS, [])
         assert mime_for("a.otf", types) == "application/vnd.oasis.opendocument.formula-template"
         assert mime_for("a.yaml", types) == "application/x-yaml"
         assert mime_for("a.yml", types) == "application/x-yaml"
@@ -65,7 +89,7 @@ test "walk_manifest hash matches Go stdlib on globs2 extensions" {
             std.sys.Fs.write(path_join(root, "f$i$ext"), std.bytes.of_str("content$i\n"))?
             i += 1u64
         }
-        let m = walk_manifest(root)?
+        let m = walk_manifest_with_types(root, mime_types_from(TEST_GLOBS, []))?
         assert m.len() == 14u64
         assert manifest_hash(m) == "ca0b3e3efe298d5f485d0dc8c8982761a15f6f6f655ea3d265aee140aeceeb7c"
     }
@@ -86,7 +110,7 @@ test "walk_manifest MIME and hash match Go canonical JSON" {
         std.sys.Fs.write(path_join(root, "favicon.ico"), ico)?
         std.sys.Fs.write(path_join(root, "font.woff2"), std.bytes.of_str("wOF2"))?
         std.sys.Fs.write(path_join(root, "assets.v1/README"), std.bytes.of_str("readme\n"))?
-        let m = walk_manifest(root)?
+        let m = walk_manifest_with_types(root, mime_types_from(TEST_GLOBS, []))?
         assert m.len() == 8u64
         assert match find_entry(m.view_of(), "a.txt") { .Some(e) => e.mime == "text/plain; charset=utf-8", .None => false }
         assert match find_entry(m.view_of(), "style.css") { .Some(e) => e.mime == "text/css; charset=utf-8", .None => false }

@@ -156,6 +156,7 @@ export interface Deployment {
   slug: string;
   publish_url: string;
   active: boolean;
+  allow_indexing: boolean;
   created_at: string;
 }
 

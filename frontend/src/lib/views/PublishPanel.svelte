@@ -1,14 +1,17 @@
 <script lang="ts">
   import { api } from '../api';
+  import { previousDeployment } from '../deployment-history';
   import { errorMessage, formatDate } from '../format';
   import { i18n } from '../i18n.svelte';
   import type { Deployment, LivePreview, Notify, ValidationResult } from '../types';
 
   let {
     projectID,
+    defaultSlug,
+    confidential,
     notify,
     onchanged
-  }: { projectID: string; notify: Notify; onchanged: () => void } = $props();
+  }: { projectID: string; defaultSlug: string; confidential: boolean; notify: Notify; onchanged: () => void } = $props();
 
   const t = i18n.t;
 
@@ -16,17 +19,25 @@
   let deployments = $state<Deployment[]>([]);
   let slug = $state('');
   let confirmClassification = $state(false);
+  let selection = $derived({
+    slug: slug.trim() || defaultSlug,
+    active: deployments.find((d) => d.active && d.slug === (slug.trim() || defaultSlug))
+  });
+  let allowIndexing = $derived(!confidential && (selection.active?.allow_indexing ?? false));
+  let ready = $state(false);
   let livePreview = $state<LivePreview | null>(null);
   let busy = $state(false);
 
   async function load() {
     const requested = projectID;
+    ready = false;
     try {
       const [val, deps] = await Promise.all([api.validate(requested), api.deployments(requested)]);
       if (requested !== projectID) return;
       validation = val;
       deployments = deps;
       if (!slug) slug = deps.find((d) => d.active)?.slug ?? '';
+      ready = true;
     } catch (err) {
       notify(errorMessage(err), 'error');
     }
@@ -42,9 +53,12 @@
 
   async function publish(event: SubmitEvent) {
     event.preventDefault();
+    if (!ready || busy) return;
     busy = true;
     try {
-      const res = await api.publish(projectID, slug.trim(), confirmClassification);
+      // Inherit untouched preferences on the server, including concurrent opt-outs.
+      const preference = selection.active?.allow_indexing === allowIndexing ? undefined : allowIndexing;
+      const res = await api.publish(projectID, selection.slug, confirmClassification, preference);
       notify(t('notify.published', { url: res.deployment.publish_url || res.deployment.slug }));
       confirmClassification = false;
       await load();
@@ -99,7 +113,9 @@
   }
 
   async function rollback(dep: Deployment) {
-    if (!confirm(t('confirm.rollback', { slug: dep.slug, date: formatDate(dep.created_at) }))) return;
+    const target = previousDeployment(deployments, dep);
+    if (!target || busy) return;
+    if (!confirm(t('confirm.rollback', { slug: dep.slug, date: formatDate(target.created_at), snapshot: target.snapshot_id }))) return;
     busy = true;
     try {
       await api.rollback(dep.id);
@@ -135,15 +151,23 @@
       <form class="stack" onsubmit={publish}>
         <div class="field">
           <label for="publish-slug">{t('publish.publicSlug')}</label>
-          <input id="publish-slug" bind:value={slug} placeholder={t('projects.slugPlaceholder')} pattern="[a-z0-9][a-z0-9-]*" />
+          <input id="publish-slug" disabled={!ready || busy} bind:value={slug} placeholder={t('projects.slugPlaceholder')} pattern="[a-z0-9][a-z0-9-]*" />
         </div>
         <label class="check">
           <input type="checkbox" bind:checked={confirmClassification} />
           {t('publish.confirmClassification')}
         </label>
+        {#if !confidential}
+          <label class="check">
+            <input type="checkbox" style="min-width: 24px; min-height: 24px;" disabled={!ready || busy}
+              aria-describedby="indexing-hint" bind:checked={allowIndexing} />
+            {t('publish.allowIndexing')}
+          </label>
+          <p id="indexing-hint" class="muted small" style="margin: 0;">{t('publish.allowIndexingHint')}</p>
+        {/if}
         <div class="row">
-          <button type="submit" class="btn-primary" disabled={busy}>{t('action.publish')}</button>
-          <button type="button" disabled={busy} onclick={unpublish}>{t('action.unpublish')}</button>
+          <button type="submit" class="btn-primary" disabled={!ready || busy}>{t('action.publish')}</button>
+          <button type="button" disabled={!ready || busy} onclick={unpublish}>{t('action.unpublish')}</button>
           <button type="button" disabled={busy} onclick={createPreview}>{t('publish.privatePreview')}</button>
         </div>
       </form>
@@ -178,14 +202,16 @@
             <div class="title">
               <span class="mono">{dep.slug}</span>
               {#if dep.active}<span class="badge badge-active">{t('status.active')}</span>{/if}
-              <div class="meta">{formatDate(dep.created_at)} · {t('publish.snapshotPrefix')}<span class="mono">{dep.snapshot_id}</span></div>
+              <div class="meta">{formatDate(dep.created_at)} · {t('publish.snapshotPrefix')}<span class="mono">{dep.snapshot_id}</span> · {!confidential && dep.allow_indexing ? t('publish.indexed') : t('publish.notIndexed')}</div>
               {#if dep.publish_url}
                 <div class="meta"><a href={dep.publish_url} target="_blank" rel="noopener noreferrer">{dep.publish_url} ↗</a></div>
               {/if}
             </div>
-            <button type="button" class="btn btn-sm" disabled={busy} onclick={() => rollback(dep)}>
-              {t('action.rollback')}
-            </button>
+            {#if previousDeployment(deployments, dep)}
+              <button type="button" class="btn btn-sm" disabled={busy} onclick={() => rollback(dep)}>
+                {t('action.rollback')}
+              </button>
+            {/if}
           </div>
         {/each}
       </div>

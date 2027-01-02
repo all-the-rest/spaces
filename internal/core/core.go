@@ -139,13 +139,14 @@ type Snapshot struct {
 }
 
 type Deployment struct {
-	ID         string `json:"id"`
-	ProjectID  string `json:"project_id"`
-	SnapshotID string `json:"snapshot_id"`
-	Slug       string `json:"slug"`
-	PublishURL string `json:"publish_url"`
-	Active     bool   `json:"active"`
-	CreatedAt  string `json:"created_at"`
+	ID            string `json:"id"`
+	ProjectID     string `json:"project_id"`
+	SnapshotID    string `json:"snapshot_id"`
+	Slug          string `json:"slug"`
+	PublishURL    string `json:"publish_url"`
+	Active        bool   `json:"active"`
+	AllowIndexing bool   `json:"allow_indexing"`
+	CreatedAt     string `json:"created_at"`
 }
 
 type Share struct {

@@ -94,15 +94,25 @@ priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
 /// Precedence: builtins > first existing globs2 database (weight order, first seen wins)
 /// > mime.types fallback files when no globs2 database exists.
 priv fn load_mime_types() -> std.Map<str, str> needs { std.sys.Fs } {
+    let globs = read_text_opt("/usr/local/share/mime/globs2")
+        ?? read_text_opt("/usr/share/mime/globs2")
+        ?? ""
+    return mime_types_from(globs, [
+        "/usr/local/etc/mime.types"
+        "/etc/mime.types"
+        "/etc/apache2/mime.types"
+        "/etc/apache/mime.types"
+        "/etc/httpd/conf/mime.types"
+    ])
+}
+
+priv fn mime_types_from(globs: str, fallback_paths: [str]) -> std.Map<str, str> needs { std.sys.Fs } {
     let types = std.Map.new<str, str>()
     for line in BUILTIN_MIME_TYPES.lines() {
         let cols = std.text.split_whitespace(line)
         if cols.len() < 2u64 { continue }
         types.insert(cols[0].clone(), std.text.trim(line[cols[0].len()..line.len()]))
     }
-    let globs = read_text_opt("/usr/local/share/mime/globs2")
-        ?? read_text_opt("/usr/share/mime/globs2")
-        ?? ""
     if !globs.is_empty() {
         for line in globs.lines() {
             let fields = std.text.split(line, ":")
@@ -116,13 +126,7 @@ priv fn load_mime_types() -> std.Map<str, str> needs { std.sys.Fs } {
         }
         return types
     }
-    for path in [
-        "/usr/local/etc/mime.types"
-        "/etc/mime.types"
-        "/etc/apache2/mime.types"
-        "/etc/apache/mime.types"
-        "/etc/httpd/conf/mime.types"
-    ] {
+    for path in fallback_paths {
         let data = read_text_opt(path) ?? ""
         for line in data.lines() {
             let cols = std.text.split_whitespace(line)
@@ -183,8 +187,11 @@ pub fn hash_file(path: str) -> (str, u64) needs { std.sys.Fs } fails { CliError 
 
 /// Walks root recursively, skipping dotfiles/dot-directories and symlinks.
 pub fn walk_manifest(root: str) -> Vec<FileEntry> needs { std.sys.Fs } fails { CliError } {
+    walk_manifest_with_types(root, load_mime_types())?
+}
+
+priv fn walk_manifest_with_types(root: str, types: std.Map<str, str>) -> Vec<FileEntry> needs { std.sys.Fs } fails { CliError } {
     let clean = if root.ends_with("/") && root.len() > 1u64 { root[0..root.len() - 1u64].clone() } else { root.clone() }
-    let types = load_mime_types()
     let entries = Vec.new<FileEntry>()
     walk_dir(clean, "", mut entries, types)?
     entries.sort()

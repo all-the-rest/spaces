@@ -86,7 +86,7 @@ func TestMCPVerticalWorkflow(t *testing.T) {
 		return out
 	}
 
-	created := call("create_project", map[string]any{"workspace_id": "photography", "slug": "winterlicht", "title": "Winterlicht"})
+	created := call("create_project", map[string]any{"workspace_id": "photography", "slug": "winterlicht", "title": "Winterlicht", "profile": "static"})
 	pid, _ := created["id"].(string)
 	if pid == "" {
 		t.Fatalf("create_project: %v", created)
@@ -124,6 +124,43 @@ func TestMCPVerticalWorkflow(t *testing.T) {
 	published := call("publish_project", map[string]any{"project_id": pid, "confirm_classification": true})
 	if published["deployment"] == nil {
 		t.Fatalf("publish: %v", published)
+	}
+	for _, step := range []struct{ explicit, want bool }{{true, true}, {false, true}, {true, false}} {
+		args := map[string]any{"project_id": pid, "confirm_classification": true}
+		if step.explicit {
+			args["allow_indexing"] = step.want
+		}
+		dep, _ := call("publish_project", args)["deployment"].(map[string]any)
+		if dep["allow_indexing"] != step.want {
+			t.Fatalf("publish %v: %v", args, dep)
+		}
+		if step.explicit && step.want {
+			// A mistaken opt-out would otherwise publish new content with indexing enabled.
+			call("write_files", map[string]any{"project_id": pid, "mode": "patch", "files": []any{
+				map[string]any{"path": "index.html", "content": "unpublished change"},
+			}})
+			before, err := app.ActiveDeployment("photography", "winterlicht")
+			if err != nil || !before.AllowIndexing {
+				t.Fatalf("expected active opt-in: %+v %v", before, err)
+			}
+			for _, bad := range []map[string]any{
+				{"allow_indxing": false}, {"allow_indexing": "false"}, {"allow_indexing": nil},
+				{"slug": false}, {"confirm_classification": "true"},
+			} {
+				bad["project_id"] = pid
+				if _, exists := bad["confirm_classification"]; !exists {
+					bad["confirm_classification"] = true
+				}
+				res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: "publish_project", Arguments: bad})
+				if err != nil || !res.IsError {
+					t.Fatalf("expected MCP validation error for %v: %v %v", bad, res, err)
+				}
+				after, err := app.ActiveDeployment("photography", "winterlicht")
+				if err != nil || after != before {
+					t.Fatalf("invalid publish %v changed deployment: %+v %v", bad, after, err)
+				}
+			}
+		}
 	}
 	share := call("create_share", map[string]any{"project_id": pid, "password": "geheim", "label": "Kunde", "confirm_classification": true})
 	if share["token"] == "" {

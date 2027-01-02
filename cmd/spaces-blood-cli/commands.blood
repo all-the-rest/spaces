@@ -12,14 +12,14 @@ Usage:
   spaces-blood-cli workspaces list [--json]
   spaces-blood-cli projects list [--workspace ID] [--q QUERY] [--json]
   spaces-blood-cli init --project SLUG [--dir DIR] [--workspace ID] [--create] [--force]
-  spaces-blood-cli deploy [DIR] [--project SLUG | --workspace ID] [--draft] [--dry-run] [--mode sync|patch] [--retries N] [--json]
+  spaces-blood-cli deploy [DIR] [--project SLUG | --workspace ID] [--draft] [--dry-run] [--mode sync|patch] [--retries N] [--allow-indexing true|false] [--json]
   spaces-blood-cli diff [DIR] [--project SLUG] [--from SNAP --to SNAP] [--json]
   spaces-blood-cli snapshot create [--project SLUG] [--description TEXT] [--json]
   spaces-blood-cli rollback [--project SLUG] [--deployment ID] [--json]
   spaces-blood-cli share create --project SLUG [--label TEXT] [--password TEXT] [--expires-at RFC3339]
   spaces-blood-cli preview [--project SLUG] [--json]
   spaces-blood-cli public-link [--project SLUG] [--json]
-  spaces-blood-cli publish [--project SLUG] [--confirm-classification] [--json]
+  spaces-blood-cli publish [--project SLUG] [--confirm-classification] [--allow-indexing true|false] [--json]
   spaces-blood-cli unpublish [--project SLUG] [--json]
   spaces-blood-cli live-preview [--project SLUG] [--json] (alias of preview)
   spaces-blood-cli version | --version | --help
@@ -330,7 +330,7 @@ pub fn cmd_rollback(args: [str], cfg: Config, creds: Credentials) -> u8 needs { 
     if opt_bool(opts, "json") {
         out("${std.json.encode_pretty(dep)}\n")?
     } else {
-        out("rolled back to deployment ${dep.id} (${dep.publish_url})\n")?
+        out("rolled back to deployment ${dep.id} (${dep.publish_url}) allow_indexing=${dep.allow_indexing}\n")?
     }
     0u8
 }
@@ -412,17 +412,34 @@ pub fn cmd_public_link(args: [str], cfg: Config, creds: Credentials) -> u8 needs
     0u8
 }
 
-/// publish [--project SLUG] [--confirm-classification] [--json]
+priv fn indexing_option(opts: Opts) -> Option<bool> fails { CliError } {
+    match opts.values.lookup("allow-indexing") {
+        .None => Option<bool>.None
+        .Some(value) => {
+            if opt_bool(opts, "draft") {
+                fail CliError { status: 0u16, code: "BadFlag", message: "--allow-indexing cannot be used with --draft" }
+            }
+            match value {
+                "true" => Option<bool>.Some(true)
+                "false" => Option<bool>.Some(false)
+                _ => fail CliError { status: 0u16, code: "BadFlag", message: "--allow-indexing requires true or false" }
+            }
+        }
+    }
+}
+
+/// publish [--project SLUG] [--confirm-classification] [--allow-indexing true|false] [--json]
 pub fn cmd_publish(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
-    let opts = parse_args(args, ["json", "confirm-classification"], ["project", "workspace"])?
+    let opts = parse_args(args, ["json", "confirm-classification"], ["project", "workspace", "allow-indexing"])?
+    let allow_indexing = indexing_option(opts)?
     let local = load_project_config(".")?
     let c = new_client(creds)
     let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
-    let res = publish_project(c, pr.id, pr.slug, opt_bool(opts, "confirm-classification"))?
+    let res = publish_project(c, pr.id, pr.slug, opt_bool(opts, "confirm-classification"), allow_indexing)?
     if opt_bool(opts, "json") {
         out("${std.json.encode_pretty(res)}\n")?
     } else {
-        out("published: ${res.deployment.publish_url}\n")?
+        out("published: ${res.deployment.publish_url} allow_indexing=${res.deployment.allow_indexing}\n")?
     }
     0u8
 }
@@ -520,8 +537,9 @@ priv fn upload_blob(c: Client, dir: str, project_id: str, fe: FileEntry) -> bool
 /// deploy [DIR] [--project SLUG] [--workspace ID] [--draft] [--dry-run] [--mode sync|patch]
 pub fn cmd_deploy(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
     let opts = parse_args(args, ["draft", "dry-run", "confirm-classification", "verbose", "json"], [
-            "project", "workspace", "mode", "retries"
+            "project", "workspace", "mode", "retries", "allow-indexing"
         ])?
+    let allow_indexing = indexing_option(opts)?
     let local = load_project_config(".")?
     if !local.server.is_empty() && local.server != creds.server {
         err("warning: .spaces.json server ${local.server} differs from configured server ${creds.server}; using configured server")
@@ -599,7 +617,7 @@ pub fn cmd_deploy(args: [str], cfg: Config, creds: Credentials) -> u8 needs { st
         if !draft {
             err("publishing")
             let pub_out = try {
-                publish_project(c, pr.id, pr.slug, opt_bool(opts, "confirm-classification"))?
+                publish_project(c, pr.id, pr.slug, opt_bool(opts, "confirm-classification"), allow_indexing)?
             } catch {
                 e => fail conflict_err(e)
             }
@@ -626,7 +644,7 @@ pub fn cmd_deploy(args: [str], cfg: Config, creds: Credentials) -> u8 needs { st
     } else if !dry_run {
         out("deployed ${summary.project.slug}: ${summary.manifest.len()} files, revision $revision (+${summary.added} ~${summary.modified} -${summary.deleted}, uploaded $uploaded, reused $reused)\n")?
         match summary.published {
-            .Some(d) => out("published: ${d.publish_url}\n")?
+            .Some(d) => out("published: ${d.publish_url} allow_indexing=${d.allow_indexing}\n")?
             .None => out("draft: not published\n")?
         }
     } else {

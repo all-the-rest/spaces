@@ -216,6 +216,14 @@ func buildCatalog(app *core.App) []tool {
 			return map[string]any{"token": lp.Token, "expires_at": lp.ExpiresAt, "url": app.LivePreviewURL(lp), "project_id": projectID}, nil
 		}}
 
+	publishInput := object(map[string]any{
+		"project_id":             strProp("Project ID"),
+		"slug":                   strProp("Optional public slug"),
+		"confirm_classification": boolProp("Explicit confirmation for YELLOW"),
+		"allow_indexing":         boolProp("Explicitly allow search engines to index this published link (default: inherit previous deployment, otherwise noindex)"),
+	}, "project_id")
+	// A misspelled opt-out must not silently inherit an active opt-in.
+	publishInput["additionalProperties"] = false
 	c := []tool{
 		// Workspaces
 		{Name: "list_workspaces", Description: "List all workspaces accessible to the authenticated principal.", Scope: "projects:read", ReadOnly: true,
@@ -538,9 +546,17 @@ func buildCatalog(app *core.App) []tool {
 				return map[string]any{"valid": len(issues) == 0, "issues": issues}, nil
 			}},
 		{Name: "publish_project", Description: "Create an immutable snapshot and activate a public deployment on publish.<domain>/<slug>/.", Scope: "deployments:write",
-			Input: object(map[string]any{"project_id": strProp("Project ID"), "slug": strProp("Optional public slug"), "confirm_classification": boolProp("Explicit confirmation for YELLOW")}, "project_id"),
+			Input: publishInput,
 			Call: func(_ context.Context, p core.Principal, a map[string]any, _ map[string]any) (any, error) {
-				dep, snap, err := app.PublishProject(p, argStr(a, "project_id"), argStr(a, "slug"), argBool(a, "confirm_classification"))
+				var allowIndexing *bool
+				if v, ok := a["allow_indexing"]; ok {
+					b, ok := v.(bool)
+					if !ok {
+						return nil, core.ErrInvalid
+					}
+					allowIndexing = &b
+				}
+				dep, snap, err := app.PublishProjectWithOptions(p, argStr(a, "project_id"), argStr(a, "slug"), argBool(a, "confirm_classification"), allowIndexing)
 				if err != nil {
 					return nil, err
 				}
