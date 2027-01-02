@@ -3,7 +3,7 @@
   import { previousDeployment } from '../deployment-history';
   import { errorMessage, formatDate } from '../format';
   import { i18n } from '../i18n.svelte';
-  import type { Deployment, LivePreview, Notify, PreviewShare, ValidationResult } from '../types';
+  import type { Deployment, LivePreview, Notify, ValidationResult } from '../types';
 
   let {
     projectID,
@@ -25,7 +25,6 @@
   });
   let allowIndexing = $derived(!confidential && (selection.active?.allow_indexing ?? false));
   let ready = $state(false);
-  let preview = $state<PreviewShare | null>(null);
   let livePreview = $state<LivePreview | null>(null);
   let busy = $state(false);
 
@@ -48,7 +47,6 @@
     void projectID;
     validation = null;
     deployments = [];
-    preview = null;
     livePreview = null;
     void load();
   });
@@ -90,20 +88,8 @@
   async function createPreview() {
     busy = true;
     try {
-      preview = await api.preview(projectID);
+      livePreview = await api.preview(projectID);
       notify(t('notify.previewCreatedPrivate'));
-    } catch (err) {
-      notify(errorMessage(err), 'error');
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function createLivePreview() {
-    busy = true;
-    try {
-      livePreview = await api.livePreview(projectID);
-      notify(t('notify.livePreviewCreated'));
     } catch (err) {
       notify(errorMessage(err), 'error');
     } finally {
@@ -183,17 +169,8 @@
           <button type="submit" class="btn-primary" disabled={!ready || busy}>{t('action.publish')}</button>
           <button type="button" disabled={!ready || busy} onclick={unpublish}>{t('action.unpublish')}</button>
           <button type="button" disabled={busy} onclick={createPreview}>{t('publish.privatePreview')}</button>
-          <button type="button" disabled={busy} onclick={createLivePreview}>{t('publish.livePreview')}</button>
         </div>
       </form>
-
-      {#if preview}
-        <div class="notice" style="margin-top: 0.85rem; margin-bottom: 0;">
-          {t('publish.preview')}
-          <a class="mono" href={preview.url} target="_blank" rel="noopener noreferrer">{preview.url}</a>
-          <span class="muted small"> {t('publish.until', { date: formatDate(preview.expires_at) })}</span>
-        </div>
-      {/if}
 
       {#if livePreview?.url}
         <div class="notice" style="margin-top: 0.85rem; margin-bottom: 0;">

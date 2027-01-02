@@ -107,13 +107,19 @@ func TestMCPVerticalWorkflow(t *testing.T) {
 		t.Fatalf("range: %s", b)
 	}
 
-	preview := call("create_preview", map[string]any{"project_id": pid})
-	if preview["token"] == "" {
-		t.Fatalf("preview: %v", preview)
+	argStr := func(result map[string]any, key string) string {
+		value, _ := result[key].(string)
+		return value
 	}
-	live := call("create_live_preview", map[string]any{"project_id": pid})
-	if live["token"] == "" || live["url"] == "" || live["expires_at"] != "" || live["project_id"] != pid {
-		t.Fatalf("create_live_preview: %v", live)
+	for _, name := range []string{"create_preview", "create_live_preview"} {
+		live := call(name, map[string]any{"project_id": pid})
+		if argStr(live, "token") == "" || argStr(live, "url") == "" || live["expires_at"] != "" || live["project_id"] != pid {
+			t.Fatalf("%s: expected permanent live preview for project %s", name, pid)
+		}
+	}
+	public := call("create_public_link", map[string]any{"project_id": pid})
+	if argStr(public, "token") == "" || argStr(public, "url") == "" || argStr(public, "expires_at") == "" {
+		t.Fatal("create_public_link: expected token, URL and expiration")
 	}
 	published := call("publish_project", map[string]any{"project_id": pid, "confirm_classification": true})
 	if published["deployment"] == nil {

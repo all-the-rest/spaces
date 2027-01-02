@@ -18,9 +18,10 @@ Usage:
   spaces-blood-cli rollback [--project SLUG] [--deployment ID] [--json]
   spaces-blood-cli share create --project SLUG [--label TEXT] [--password TEXT] [--expires-at RFC3339]
   spaces-blood-cli preview [--project SLUG] [--json]
+  spaces-blood-cli public-link [--project SLUG] [--json]
   spaces-blood-cli publish [--project SLUG] [--confirm-classification] [--allow-indexing true|false] [--json]
   spaces-blood-cli unpublish [--project SLUG] [--json]
-  spaces-blood-cli live-preview [--project SLUG] [--json]
+  spaces-blood-cli live-preview [--project SLUG] [--json] (alias of preview)
   spaces-blood-cli version | --version | --help
 
 Config: ~/.config/spaces/config.json (or SPACES_CONFIG), env SPACES_MCP_URL / SPACES_SERVER / SPACES_API_KEY.
@@ -389,7 +390,24 @@ pub fn cmd_preview(args: [str], cfg: Config, creds: Credentials) -> u8 needs { s
     } else {
         if !pv.url.is_empty() { out("preview: ${pv.url}\n")? }
         else if !pv.token.is_empty() { out("token: ${pv.token}\n")? }
-        out("note: preview token is shown only once; store it securely\n")?
+        out("note: preview requires login and does not expire; token shown only once\n")?
+    }
+    0u8
+}
+
+/// public-link [--project SLUG] [--workspace ID] [--json]
+pub fn cmd_public_link(args: [str], cfg: Config, creds: Credentials) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client, std.sys.Clock } fails { CliError, std.sys.IoError } {
+    let opts = parse_args(args, ["json"], ["project", "workspace"])?
+    let local = load_project_config(".")?
+    let c = new_client(creds)
+    let pr = resolve_project(c, opt_str(opts, "project", ""), opt_str(opts, "workspace", ""), local)?
+    let pv = create_public_link(c, pr.id)?
+    if opt_bool(opts, "json") {
+        out("${std.json.encode_pretty(pv)}\n")?
+    } else {
+        if !pv.url.is_empty() { out("public-link: ${pv.url}\n")? }
+        else if !pv.token.is_empty() { out("token: ${pv.token}\n")? }
+        out("note: public link expires; token shown only once\n")?
     }
     0u8
 }
@@ -465,7 +483,7 @@ pub fn cmd_live_preview(args: [str], cfg: Config, creds: Credentials) -> u8 need
     } else {
         if !lp.url.is_empty() { out("live-preview: ${lp.url}\n")? }
         else if !lp.token.is_empty() { out("token: ${lp.token}\n")? }
-        out("note: live-preview token is shown only once; store it securely\n")?
+        out("note: live-preview is an alias of preview; requires login and does not expire; token shown only once\n")?
     }
     0u8
 }

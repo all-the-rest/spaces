@@ -124,7 +124,7 @@ func main() {
 		{"Project validation and immutable publication", r.step12Publish},
 		{"Static delivery with ETag/304/Range and CSP", r.step13Delivery},
 		{"Deployment rollback and unpublish", r.step14Rollback},
-		{"Private preview link via MCP", r.step15Preview},
+		{"Public link via MCP", r.step15PublicLink},
 		{"Password-protected share, cookie and no-store/noindex", r.step16Share},
 		{"Immediate share revocation", r.step17Revoke},
 		{"Classification policy and confidential headers", r.step18Classification},
@@ -560,24 +560,24 @@ func (r *runner) step14Rollback() error {
 	return require(strings.Contains(string(b), "Acceptance v2"), "rollback did not restore v2: %q", b)
 }
 
-func (r *runner) step15Preview() error {
-	prev, err := r.call("create_preview", map[string]any{"project_id": r.projectID})
+func (r *runner) step15PublicLink() error {
+	prev, err := r.call("create_public_link", map[string]any{"project_id": r.projectID})
 	if err != nil {
 		return err
 	}
 	tok := str(prev, "token")
 	if tok == "" {
-		return errors.New("create_preview returned no token")
+		return errors.New("create_public_link returned no token")
 	}
 	resp, b, err := r.req("GET", "/"+tok+"/", r.shareHost, "", nil)
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode != 200 || !strings.Contains(string(b), "Acceptance v3") {
-		return fmt.Errorf("private preview delivery: HTTP %d %q", resp.StatusCode, b)
+		return fmt.Errorf("public link delivery: HTTP %d %q", resp.StatusCode, b)
 	}
 	if !strings.Contains(resp.Header.Get("Cache-Control"), "no-store") || !strings.Contains(resp.Header.Get("X-Robots-Tag"), "noindex") {
-		return fmt.Errorf("preview privacy headers missing: %v", resp.Header)
+		return fmt.Errorf("public link privacy headers missing: %v", resp.Header)
 	}
 	return nil
 }

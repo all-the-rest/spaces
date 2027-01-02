@@ -79,9 +79,9 @@ var restRouteMapping = map[string][]string{
 	"POST /transfers/missing-blobs":   {"get_missing_blobs"},
 	"POST /transfers/import":          {"import_files"},
 
-	// Live previews (#40): creation and revocation share create_live_preview.
+	"POST /projects/{id}/public-link":  {"create_public_link"},
 	"POST /projects/{id}/live-preview": {"create_live_preview"},
-	"POST /live-previews/{id}/revoke":  {"create_live_preview"},
+	"POST /live-previews/{id}/revoke":  {"create_preview", "create_live_preview"},
 }
 
 // routeExemptions is the tightly scoped allowlist for endpoints that are not

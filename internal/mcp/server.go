@@ -205,6 +205,17 @@ func argStringSlice(a map[string]any, key string) []string {
 }
 
 func buildCatalog(app *core.App) []tool {
+	preview := tool{Name: "create_preview", Description: "Create a permanent, login-gated live preview link that follows the current working state via SSE. Does not expire; revoke to disable.", Scope: "shares:write",
+		Input: object(map[string]any{"project_id": strProp("Project ID")}, "project_id"),
+		Call: func(_ context.Context, p core.Principal, a map[string]any, _ map[string]any) (any, error) {
+			projectID := argStr(a, "project_id")
+			lp, err := app.CreateLivePreview(p, projectID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"token": lp.Token, "expires_at": lp.ExpiresAt, "url": app.LivePreviewURL(lp), "project_id": projectID}, nil
+		}}
+
 	publishInput := object(map[string]any{
 		"project_id":             strProp("Project ID"),
 		"slug":                   strProp("Optional public slug"),
@@ -513,7 +524,10 @@ func buildCatalog(app *core.App) []tool {
 			}},
 
 		// Publications
-		{Name: "create_preview", Description: "Create a short-lived private preview link of the current working state.", Scope: "shares:write",
+		preview,
+		{Name: "create_live_preview", Description: "Deprecated alias of create_preview: create a permanent, login-gated live preview that follows the working state via SSE. Revoke to disable.", Scope: "shares:write",
+			Input: preview.Input, Call: preview.Call},
+		{Name: "create_public_link", Description: "Create a short-lived public link to the current working state. Anyone with the link can open it until it expires; no login required.", Scope: "shares:write",
 			Input: object(map[string]any{"project_id": strProp("Project ID")}, "project_id"),
 			Call: func(_ context.Context, p core.Principal, a map[string]any, _ map[string]any) (any, error) {
 				sh, err := app.CreatePreview(p, argStr(a, "project_id"))
@@ -521,16 +535,6 @@ func buildCatalog(app *core.App) []tool {
 					return nil, err
 				}
 				return map[string]any{"token": sh.Token, "expires_at": sh.ExpiresAt, "url": app.PreviewURL(sh)}, nil
-			}},
-		{Name: "create_live_preview", Description: "Create a non-expiring, login-gated live preview link that follows the current working state via SSE.", Scope: "shares:write",
-			Input: object(map[string]any{"project_id": strProp("Project ID")}, "project_id"),
-			Call: func(_ context.Context, p core.Principal, a map[string]any, _ map[string]any) (any, error) {
-				projectID := argStr(a, "project_id")
-				lp, err := app.CreateLivePreview(p, projectID)
-				if err != nil {
-					return nil, err
-				}
-				return map[string]any{"token": lp.Token, "expires_at": lp.ExpiresAt, "url": app.LivePreviewURL(lp), "project_id": projectID}, nil
 			}},
 		{Name: "validate_project", Description: "Check whether a project can be published (manifest, index.html, classification).", Scope: "projects:read", ReadOnly: true,
 			Input: object(map[string]any{"project_id": strProp("Project ID")}, "project_id"),
