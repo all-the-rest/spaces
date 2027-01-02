@@ -79,6 +79,7 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.s
             err("usage: spaces-blood-cli share create --project SLUG")
             1u8
         }
+        "public-link" => cmd_public_link(rest, cfg, creds)?,
         "preview" => cmd_preview(rest, cfg, creds)?,
         "publish" => cmd_publish(rest, cfg, creds)?,
         "unpublish" => cmd_unpublish(rest, cfg, creds)?,

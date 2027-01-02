@@ -11,7 +11,7 @@
   } from '../format';
   import { i18n } from '../i18n.svelte';
   import Modal from '../components/Modal.svelte';
-  import type { GroupInfo, LivePreview, Notify, PreviewShare, Project } from '../types';
+  import type { GroupInfo, LivePreview, Notify, Project } from '../types';
 
   let {
     workspaceID,
@@ -29,7 +29,6 @@
   let loading = $state(false);
   let showCreate = $state(false);
   let newGroup = $state('');
-  let previewLink = $state<PreviewShare | null>(null);
   let livePreviewLink = $state<LivePreview | null>(null);
   let busyID = $state('');
   let form = $state({
@@ -124,21 +123,8 @@
   async function createPreview(project: Project) {
     busyID = project.id;
     try {
-      const sh = await api.preview(project.id);
-      previewLink = sh;
+      livePreviewLink = await api.preview(project.id);
       notify(t('notify.previewCreated'));
-    } catch (err) {
-      notify(errorMessage(err), 'error');
-    } finally {
-      busyID = '';
-    }
-  }
-
-  async function createLivePreview(project: Project) {
-    busyID = project.id;
-    try {
-      livePreviewLink = await api.livePreview(project.id);
-      notify(t('notify.livePreviewCreated'));
     } catch (err) {
       notify(errorMessage(err), 'error');
     } finally {
@@ -198,16 +184,6 @@
   </div>
 </div>
 
-{#if previewLink}
-  <div class="notice">
-    <div class="notice-row">
-      <span>{t('projects.preview')}<a href={previewLink.url} target="_blank" rel="noopener noreferrer" class="mono">{previewLink.url}</a>
-        <span class="muted small"> {t('projects.validUntil', { date: formatDate(previewLink.expires_at) })}</span></span>
-      <button type="button" class="btn-sm" onclick={() => (previewLink = null)}>{t('action.close')}</button>
-    </div>
-  </div>
-{/if}
-
 {#if livePreviewLink?.url}
   <div class="notice">
     <div class="notice-row">
@@ -242,9 +218,6 @@
             {/if}
             <button type="button" class="btn btn-sm" disabled={busyID === project.id} onclick={() => createPreview(project)}>
               {t('action.preview')}
-            </button>
-            <button type="button" class="btn btn-sm" disabled={busyID === project.id} onclick={() => createLivePreview(project)}>
-              {t('action.livePreview')}
             </button>
             <button type="button" class="btn btn-sm" disabled={busyID === project.id} onclick={() => toggleArchive(project)}>
               {project.archived ? t('action.activate') : t('action.archive')}

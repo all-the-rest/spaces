@@ -303,7 +303,9 @@ export const api = {
   unpublish: (id: string) =>
     post<{ unpublished: number }>(`/api/v1/projects/${encodeURIComponent(id)}/unpublish`),
   preview: (id: string) =>
-    post<PreviewShare>(`/api/v1/projects/${encodeURIComponent(id)}/preview`),
+    post<LivePreview>(`/api/v1/projects/${encodeURIComponent(id)}/preview`),
+  publicLink: (id: string) =>
+    post<PreviewShare>(`/api/v1/projects/${encodeURIComponent(id)}/public-link`),
   livePreview: (id: string) =>
     post<LivePreview>(`/api/v1/projects/${encodeURIComponent(id)}/live-preview`),
   revokeLivePreview: (id: string) =>

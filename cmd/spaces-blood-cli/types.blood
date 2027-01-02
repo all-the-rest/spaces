@@ -243,9 +243,14 @@ pub struct PreviewOutput {
 @derive(std.Json, std.Default)
 pub struct LivePreviewOutput {
     @std.Json(default) pub id: str
+    @std.Json(rename: "project_id", default) pub project_id: str
     @std.Json(omit_empty, default) pub token: str
-    @std.Json(rename: "expires_at", omit_empty, default) pub expires_at: str
+    @std.Json(rename: "expires_at", default) pub expires_at: str
     @std.Json(omit_empty, default) pub url: str
+    @std.Json(rename: "revoked_at", default) pub revoked_at: str
+    @std.Json(rename: "created_by", default) pub created_by: str
+    @std.Json(default) pub label: str
+    @std.Json(rename: "created_at", default) pub created_at: str
 }
 
 @derive(std.Json)

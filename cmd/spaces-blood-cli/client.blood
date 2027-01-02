@@ -335,8 +335,12 @@ pub fn unpublish_project(c: Client, project_id: str) -> u64 needs { http.Client,
     out.unpublished
 }
 
-pub fn create_preview(c: Client, project_id: str) -> PreviewOutput needs { http.Client, std.sys.Clock } fails { CliError } {
-    call_json<PreviewOutput>(c, .Post, "/projects/${escape_path(project_id)}/preview", "")?
+pub fn create_preview(c: Client, project_id: str) -> LivePreviewOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    call_json<LivePreviewOutput>(c, .Post, "/projects/${escape_path(project_id)}/preview", "")?
+}
+
+pub fn create_public_link(c: Client, project_id: str) -> PreviewOutput needs { http.Client, std.sys.Clock } fails { CliError } {
+    call_json<PreviewOutput>(c, .Post, "/projects/${escape_path(project_id)}/public-link", "")?
 }
 
 pub fn create_live_preview(c: Client, project_id: str) -> LivePreviewOutput needs { http.Client, std.sys.Clock } fails { CliError } {

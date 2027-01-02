@@ -52,7 +52,7 @@ const livePreview = {
   project_id: 'prj_1',
   token: 'a'.repeat(64),
   url: `https://share.reisinger.pictures/live/${'a'.repeat(64)}/`,
-  expires_at: '2026-12-25T12:00:00.000000000Z',
+  expires_at: '',
   revoked_at: '',
   created_by: 'Admin',
   label: 'Live preview',
@@ -120,7 +120,7 @@ async function mockApi(page: Page, opts: MockOptions = {}) {
   await page.route('**/api/v1/projects/prj_1/deployments', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) })
   );
-  await page.route('**/api/v1/projects/prj_1/live-preview', async (route) => {
+  await page.route('**/api/v1/projects/prj_1/preview', async (route) => {
     opts.livePreviewRequests?.push(route.request().method());
     await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(livePreview) });
   });
@@ -244,11 +244,12 @@ test('@feature:live-preview create and revoke link', { tag: ['@feature:live-prev
   await page.goto('/#/projekt/prj_1/veroeffentlichung');
 
   await expect(page.getByRole('heading', { name: 'Veröffentlichung' })).toBeVisible();
-  await page.getByRole('button', { name: 'Live-Vorschau erstellen' }).click();
+  await page.getByRole('button', { name: 'Private Vorschau erstellen' }).click();
 
   const link = page.getByRole('link', { name: livePreview.url });
   await expect(link).toBeVisible();
   await expect(page.getByRole('button', { name: 'Widerrufen' })).toBeVisible();
+  await expect(page.getByText(/gültig bis/i)).toHaveCount(0);
   expect(livePreviewRequests).toEqual(['POST']);
 
   await page.getByRole('button', { name: 'Widerrufen' }).click();

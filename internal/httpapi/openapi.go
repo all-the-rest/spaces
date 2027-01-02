@@ -96,8 +96,9 @@ var routeSummaries = map[string]string{
 	"GET /projects/{id}/validate":       "Validate before publication",
 	"POST /projects/{id}/publish":       "Publish snapshot to public origin",
 	"POST /projects/{id}/unpublish":     "Deactivate public deployments",
-	"POST /projects/{id}/preview":       "Create private preview share",
-	"POST /projects/{id}/live-preview":  "Create non-expiring, revocable live preview session",
+	"POST /projects/{id}/preview":       "Create non-expiring, revocable login-gated live preview session",
+	"POST /projects/{id}/public-link":   "Create short-lived public preview link",
+	"POST /projects/{id}/live-preview":  "Deprecated alias of POST /projects/{id}/preview",
 	"POST /live-previews/{id}/revoke":   "Revoke live preview session immediately",
 	"GET /projects/{id}/deployments":    "List deployments",
 	"POST /deployments/{id}/rollback":   "Rollback to previous deployment",
@@ -223,9 +224,11 @@ var openAPIPaths = `paths:
   /projects/{id}/unpublish:
     post: {summary: Deactivate public deployment, responses: {'200': {description: Count}}}
   /projects/{id}/preview:
-    post: {summary: Create private preview share, responses: {'201': {description: Preview token}}}
+    post: {summary: "Create non-expiring, revocable login-gated live preview session", responses: {'201': {description: Live preview token and URL}}}
+  /projects/{id}/public-link:
+    post: {summary: "Create short-lived public preview link", responses: {'201': {description: Preview token}}}
   /projects/{id}/live-preview:
-    post: {summary: Create non-expiring, revocable live preview session, responses: {'201': {description: Live preview token and URL}}}
+    post: {summary: "Deprecated alias of POST /projects/{id}/preview", deprecated: true, responses: {'201': {description: Live preview token and URL}}}
   /live-previews/{id}/revoke:
     post: {summary: Revoke live preview session immediately, responses: {'200': {description: Revoked}}}
   /projects/{id}/deployments:

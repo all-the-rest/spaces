@@ -100,11 +100,14 @@ workspace prefix. Projects can be moved or copied between workspaces; copies reu
 
 ## Live Preview Sessions & Reload Notifications
 
-- A live preview (`live_previews`, `create_live_preview` / `POST /projects/{id}/live-preview`)
+- A live preview (`live_previews`, `create_preview` / `POST /projects/{id}/preview`)
   creates a revocable, non-expiring 256-bit token (SHA-256 hash stored) without creating a
   snapshot; opening it requires a login-minted access grant. On `share.<domain>/live/<token>/`, a trusted Spaces-generated viewer loads
   `/live/<token>/content/` in a sandbox iframe; every content request resolves the current
   working manifest. No polling loops or snapshots per refresh.
+  `create_live_preview` and `POST /projects/{id}/live-preview` are deprecated aliases.
+- `create_public_link` / `POST /projects/{id}/public-link` creates a short-lived URL on
+  the share host. Anyone with the link can view the working state without login until it expires.
 - A central on-demand event broker in `internal/core/live.go` holds mutex-protected
   subscription maps (hard caps: 64 per key, 128 total) and broadcasts non-blocking signals
   on `rev:<projectID>` after working-manifest commits and on `dep:<workspaceID>:<slug>`

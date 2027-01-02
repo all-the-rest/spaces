@@ -363,7 +363,7 @@ func (s *Server) restHandler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"unpublished": n})
 	})
-	mut("POST", "/projects/{id}/preview", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	mut("POST", "/projects/{id}/public-link", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
 		sh, err := s.App.CreatePreview(p, r.PathValue("id"))
 		if err != nil {
 			writeErr(w, err)
@@ -371,7 +371,7 @@ func (s *Server) restHandler() http.Handler {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"token": sh.Token, "expires_at": sh.ExpiresAt, "url": s.App.PreviewURL(sh)})
 	})
-	mut("POST", "/projects/{id}/live-preview", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
+	createPreview := func(w http.ResponseWriter, r *http.Request, p core.Principal) {
 		lp, err := s.App.CreateLivePreview(p, r.PathValue("id"))
 		if err != nil {
 			writeErr(w, err)
@@ -382,7 +382,9 @@ func (s *Server) restHandler() http.Handler {
 			core.LivePreview
 			URL string `json:"url"`
 		}{LivePreview: lp, URL: s.App.LivePreviewURL(lp)})
-	})
+	}
+	mut("POST", "/projects/{id}/preview", createPreview)
+	mut("POST", "/projects/{id}/live-preview", createPreview)
 	mut("POST", "/live-previews/{id}/revoke", func(w http.ResponseWriter, r *http.Request, p core.Principal) {
 		if err := s.App.RevokeLivePreview(p, r.PathValue("id")); err != nil {
 			writeErr(w, err)
